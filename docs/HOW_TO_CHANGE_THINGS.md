@@ -156,26 +156,35 @@ a name in the database.
 
 ---
 
-### Multiple videos for one match
+### Multi-video analysis
 
-On the Flutter upload screen, tap **Select multiple videos** and choose up to
-20 clips from the same match. Use the arrows to arrange the clips before
-starting analysis. The `batch_uploads` switch in `features.yaml` controls
-whether the app offers batch uploads.
+On the Flutter upload screen, choose **Select multiple videos** to add 2–20 files
+from the same match. Put the clips in fallback playback order before uploading.
+Confirm the two teams from the kit photos on each clip. Completed clips can be
+opened while other clips are still processing. Retry or exclude a failed clip
+from the batch screen. The combined highlight becomes available when all included
+clips finish. **Open last video batch** on the upload screen reopens the most
+recent batch for this account and server on the device.
+
+Use `batch_uploads` in `features.yaml` to control new batch uploads. Broadcast
+clock ordering uses `read_scoreboard`. Clips with a confirmed clock play first.
+Untimed clips keep their upload order. `highlight_clips` controls whether the
+existing pipeline exports the clips needed for the combined reel.
+
+Change batch endpoints and retry behavior in `backend/routers/batches.py`, clock
+reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow in
+`lib/screens/ai_video_upload.dart` and `lib/screens/batch_analysis_screen.dart`.
 
 ### Written clip recaps
 
-Open a saved match in Flutter and tap **Generate written summary** under the
-scoreboard. Use `written_summary` in `features.yaml` to show or hide the card
-and enable or disable generation.
-Regenerate or reopen the recap after changing flags. The recap uses the current
-event and player-name flags even for older matches. It can only name players
-whose names were saved during analysis.
-For a batch, choose **Open video results** on the clip you want to recap.
+Open a saved clip in Flutter and tap **Generate written summary** under the
+scoreboard. For a batch, open **Open video results** on the clip you want to recap.
+Switch new recap requests on or off using `written_summary` in `features.yaml`.
 
-Run Ollama on the FastAPI computer and install the local model with
-`ollama pull gemma3:4b`. The recap uses saved event detections. Footage with
-no enabled events returns an empty-state message without calling the model.
+Run Ollama on the FastAPI computer and download the local model once with
+`ollama pull gemma3:4b`. The backend sends saved event facts to Ollama. The uploaded
+video stays in Footy AI. A clip with no enabled events can show its empty-state
+message without the model.
 
 ## 4. Everyday commands
 

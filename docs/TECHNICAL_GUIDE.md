@@ -1383,27 +1383,52 @@ stored by `identity.PlayerGallery` in `data/player_gallery/<normalised team>/<sh
 
 ---
 
-### Multiple videos for one match
+### 5.8 Multi-video batches
 
-The Flutter upload screen reads `batch_uploads` from `/api/features`. The
-`/api/batches` routes in `backend/routers/batches.py` submit and track ordered
-clips, confirm the same teams across clips, and let users retry or exclude
-failed clips. Each clip has its own analysis result. `backend/batch_media.py`
-uses detected match clocks when available to order the combined reel.
+A multipart `POST /api/batches` accepts 2–20 parts named `videos` and an optional
+`user_id`. Each file has the same format and 2 GB limit as the single-file
+endpoint. The response contains a `batch_id`. The `batch_uploads` feature switch
+controls creation. Existing batches remain accessible.
 
-### Written clip recap
+| Route | Result |
+| --- | --- |
+| `GET /api/batches/{batch_id}` | Batch and chunk progress, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the same two roster teams for each chunk, in the order shown by its kit photos |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/retry` | Retry a failed chunk from its saved upload |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/exclude` | Exclude a failed chunk while keeping at least one included chunk |
+| `POST /api/batches/{batch_id}/retry-highlight` | Retry failed reel assembly after all included chunks complete |
+| `GET /api/batches/{batch_id}/highlight` | Combined MP4 when a reel was produced |
+
+Each chunk uses the existing serial job queue, pipeline, and saved match summary.
+Batch state is checkpointed under `backend/uploads/batches/`. The server restores
+completed chunks from their checkpoint or saved SQL match and makes interrupted
+chunks retryable after a restart. Completed and excluded chunk sources are
+removed. Unfinished and failed sources stay available for retry. Keep the batch
+directory to retain the combined reels and their manifests.
+
+When scoreboard reading is on, two consistent advancing OCR readings confirm a
+broadcast clock. Readable clips are ordered by period and time, followed by
+untimed clips in upload order. FFmpeg and FFprobe normalize and join the chunk
+highlights, including mixed resolutions and clips without audio. The result is
+a highlight reel. Match scores and event timelines remain per chunk.
+
+### 5.9 Written clip recap
 
 `POST /api/matches/{match_id}/written-summary` reads a saved match and returns
-`match_id`, `model`, and `summary`. The request body is empty. If the saved
-footage has no enabled events, `model` is null and `summary` explains why.
+`match_id`, `model`, and `summary`. The request body is empty. If no enabled
+events were recorded, the summary reports that and `model` is null. The Flutter
+card displays the recap until its results screen is closed.
 
-The backend builds candidate sentences from saved event types, clip timestamps,
-teams, and player roles. Ollama at `http://127.0.0.1:11434/api/chat` selects
-sentences, and the backend validates and orders them chronologically. Install
-the default model with `ollama pull gemma3:4b`. Use `FOOTY_SUMMARY_MODEL` to
-select a different installed model. Each API process allows one generation at
-a time. The results screen offers a retry for model errors and keeps the
-generated recap visible until the screen closes.
+The endpoint derives approved sentences from saved event types, clip timestamps,
+teams, and role-based player names. Ollama at
+`http://127.0.0.1:11434/api/chat` selects the wording and events to include. The
+backend checks each sentence against the approved options and orders the recap
+chronologically. Broadcast scoreboard values stay out of the clip recap. Install the
+default model with `ollama pull gemma3:4b`. Set `FOOTY_SUMMARY_MODEL` on the FastAPI
+process to use a different installed model. The endpoint allows one generation at
+a time per server process. The Flutter card exposes a retry for timeouts, busy
+responses, and model errors. The `written_summary` switch controls new recap
+requests and shows or hides the card.
 
 ## 6. Database
 
