@@ -1,5 +1,6 @@
 """Cover recap facts, service errors and the saved-match endpoint."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -48,12 +49,24 @@ class WrittenSummaryTests(unittest.TestCase):
         self.assertIn("No match events", text)
         post.assert_not_called()
 
+    def test_unrecorded_model_details_are_rejected(self):
+        request = httpx.Request("POST", written_summary.CHAT_URL)
+        reply = httpx.Response(200, request=request, json={
+            "message": {"content": json.dumps({"sentences": ["The crowd went wild."]})},
+        })
+        with patch.object(written_summary.httpx, "post", return_value=reply):
+            with self.assertRaises(written_summary.HTTPException) as raised:
+                written_summary.generate(saved_match(), {"goal"})
+        self.assertEqual(raised.exception.status_code, 502)
+
     def test_summary_endpoint_uses_saved_facts_and_handles_retry(self):
         app = FastAPI()
         app.include_router(processing.router)
         request = httpx.Request("POST", written_summary.CHAT_URL)
         reply = httpx.Response(200, request=request, json={
-            "message": {"content": "Cole Palmer scores for Chelsea after 19 seconds."},
+            "message": {"content": json.dumps({"sentences": [
+                "Cole Palmer scored for Chelsea, with an assist from Pedro Neto at 19 seconds.",
+            ]})},
         })
         with TestClient(app) as client, patch.object(
             processing, "get_match_summary", return_value=saved_match(),
