@@ -1450,12 +1450,13 @@ are collected during analysis.
 events were recorded, the summary reports that and `model` is null. The Flutter
 card displays the recap until its results screen is closed.
 
-The endpoint derives approved sentences from saved event types, clip timestamps,
-teams, and role-based player names. Ollama at
-`http://127.0.0.1:11434/api/chat` selects the wording and events to include. The
-backend checks each sentence against the approved options and orders the recap
-chronologically. Broadcast scoreboard values stay out of the clip recap. Install the
-default model with `ollama pull gemma3:4b`. Set `FOOTY_SUMMARY_MODEL` on the FastAPI
+The endpoint sends selected saved events, clip-relative offsets, teams,
+role-based player names, and the recorded score when two team scores are
+available. Ollama at `http://127.0.0.1:11434/api/chat` chooses the lead angle
+and the events to highlight. The backend validates the selected IDs and builds
+the paragraphs from the saved facts, combining a lead incident, score context,
+and related events or counts when available. Install the default model with
+`ollama pull gemma3:4b`. Set `FOOTY_SUMMARY_MODEL` on the FastAPI
 process to use a different installed model. The endpoint allows one generation at
 a time per server process. The Flutter card exposes a retry for timeouts, busy
 responses, and model errors. The `written_summary` switch controls new recap

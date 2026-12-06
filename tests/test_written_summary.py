@@ -32,6 +32,13 @@ def saved_match():
     }
 
 
+def model_reply(lead, event_ids, **extra):
+    request = httpx.Request("POST", written_summary.CHAT_URL)
+    return httpx.Response(200, request=request, json={
+        "message": {"content": json.dumps({"lead": lead, "event_ids": event_ids, **extra})},
+    })
+
+
 class WrittenSummaryTests(unittest.TestCase):
     def test_facts_use_confirmed_roles_and_enabled_saved_events(self):
         facts = written_summary.clip_facts(saved_match(), GOALS)
@@ -51,25 +58,49 @@ class WrittenSummaryTests(unittest.TestCase):
         self.assertIn("No match events", text)
         post.assert_not_called()
 
-    def test_unrecorded_model_details_are_rejected(self):
-        request = httpx.Request("POST", written_summary.CHAT_URL)
-        reply = httpx.Response(200, request=request, json={
-            "message": {"content": json.dumps({"sentences": ["The crowd went wild."]})},
-        })
-        with patch.object(written_summary.httpx, "post", return_value=reply):
+    def test_rejects_unrecorded_events_and_ignores_model_prose(self):
+        with patch.object(written_summary.httpx, "post", return_value=model_reply("action", [5])):
             with self.assertRaises(written_summary.HTTPException) as raised:
                 written_summary.generate(saved_match(), GOALS)
         self.assertEqual(raised.exception.status_code, 502)
+        with patch.object(
+            written_summary.httpx, "post",
+            return_value=model_reply("player", [1], invented="The crowd went wild."),
+        ):
+            _, recap = written_summary.generate(saved_match(), GOALS)
+        self.assertIn("Cole Palmer", recap)
+        self.assertNotIn("crowd", recap)
+
+    def test_builds_different_leads_and_connects_the_saved_incidents(self):
+        match = saved_match()
+        match["teams"].append({"teamId": 2, "teamName": "Everton"})
+        match["play"].append({"playId": 2, "teamId": 2, "score": 2})
+        match["occurBy"].append({
+            "eventId": 2, "playId": 2, "teamName": None,
+            "role": "player", "detectedPlayerName": "Jordan Pickford",
+        })
+        with patch.object(
+            written_summary.httpx, "post",
+            side_effect=[model_reply("score", [1, 2]), model_reply("player", [2, 1])],
+        ) as post:
+            _, score_first = written_summary.generate(match, {**GOALS, "detect_cards": True})
+            _, player_first = written_summary.generate(match, {**GOALS, "detect_cards": True})
+        self.assertTrue(score_first.startswith("The recorded scoreline was Chelsea 5–2 Everton"))
+        self.assertTrue(player_first.startswith("Cole Palmer"))
+        self.assertIn("the assist coming from Pedro Neto", score_first)
+        self.assertIn("\n\nElsewhere in the footage, Jordan Pickford was shown a yellow card.", score_first)
+        payload = post.call_args.kwargs["json"]
+        facts = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(facts["recorded_score"], {"Chelsea": 5, "Everton": 2})
+        self.assertEqual([(event["id"], event["type"]) for event in facts["selected_events"]],
+                         [(1, "yellow_card"), (2, "goal")])
+        self.assertNotIn("sentence_options_by_event", facts)
 
     def test_summary_endpoint_uses_saved_facts_and_handles_retry(self):
         app = FastAPI()
         app.include_router(processing.router)
         request = httpx.Request("POST", written_summary.CHAT_URL)
-        reply = httpx.Response(200, request=request, json={
-            "message": {"content": json.dumps({"sentences": [
-                "Cole Palmer scored for Chelsea, with an assist from Pedro Neto at 19 seconds.",
-            ]})},
-        })
+        reply = model_reply("player", [1])
         with TestClient(app) as client, patch.object(
             processing, "get_match_summary", return_value=saved_match(),
         ) as get_match, patch.object(
@@ -86,7 +117,7 @@ class WrittenSummaryTests(unittest.TestCase):
         self.assertIn("Cole Palmer", second.json()["summary"])
         self.assertEqual(get_match.call_args.args[0], 42)
         self.assertEqual(post.call_args.args[0], written_summary.CHAT_URL)
-        messages = post.call_args.kwargs["json"]["messages"]
+        messages = post.call_args_list[1].kwargs["json"]["messages"]
         self.assertIn("Cole Palmer", messages[1]["content"])
         self.assertNotIn("unused", messages[1]["content"])
 
@@ -99,24 +130,24 @@ class WrittenSummaryTests(unittest.TestCase):
         })
         app = FastAPI()
         app.include_router(processing.router)
-        request = httpx.Request("POST", written_summary.CHAT_URL)
-        reply = httpx.Response(200, request=request, json={
-            "message": {"content": json.dumps({"sentences": ["Chelsea scored at 19 seconds."]})},
-        })
+        first_reply = model_reply("action", [1])
+        second_reply = model_reply("action", [1, 2])
         flags = {**GOALS, "written_summary": True, "assister_name": False, "goal_scorer_name": False}
         with (
             TestClient(app) as client,
             patch.object(processing, "get_match_summary", return_value=match),
             patch.object(processing, "load_features", return_value=flags),
-            patch.object(written_summary.httpx, "post", return_value=reply) as post,
+            patch.object(written_summary.httpx, "post", side_effect=[first_reply, second_reply]) as post,
         ):
             first = client.post("/api/matches/42/written-summary")
-            first_prompt = post.call_args.kwargs["json"]["messages"][1]["content"]
+            first_prompt = post.call_args_list[0].kwargs["json"]["messages"][1]["content"]
             flags["detect_saves"] = True
             second = client.post("/api/matches/42/written-summary")
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(second.status_code, 200, second.text)
         for name in ("Pedro Neto", "Cole Palmer", "Robert Sanchez"):
             self.assertNotIn(name, first_prompt)
-        self.assertEqual(first.json()["summary"], "Chelsea scored at 19 seconds.")
-        self.assertIn("Robert Sanchez made a save for Chelsea", second.json()["summary"])
+        self.assertEqual(first.json()["summary"], "The standout moment came when Chelsea found the net.")
+        second_prompt = post.call_args_list[1].kwargs["json"]["messages"][1]["content"]
+        self.assertIn("Robert Sanchez", second_prompt)
+        self.assertIn("Robert Sanchez made a save", second.json()["summary"])

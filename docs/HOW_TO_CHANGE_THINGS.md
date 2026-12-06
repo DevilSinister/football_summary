@@ -197,7 +197,9 @@ and `lib/screens/ai_match_summary.dart`.
 ### Written clip recaps
 
 Open the match summary in Flutter and tap **Generate written summary** under the
-scoreboard. A batch recap covers the included videos after they finish.
+scoreboard. The report leads with a standout recorded play and connects the
+other important moments in short paragraphs. A batch recap covers the included
+videos after they finish.
 Switch new recap requests on or off using `written_summary` in `features.yaml`.
 
 Run Ollama on the FastAPI computer and download the local model once with
