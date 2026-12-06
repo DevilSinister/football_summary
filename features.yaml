@@ -29,6 +29,12 @@
 #  and the server log says so.
 # ===========================================================================
 
+batch_uploads:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Analyses multiple videos of the same match and combines their highlights.
+  accuracy: Confirmed broadcast clocks are ordered first. Other chunks keep their upload order.
+
 # ---- Goals ----------------------------------------------------------------
 
 detect_goals:
@@ -44,7 +50,7 @@ goal_scorer_name:
   accuracy: 4 of 4 on one commentated match (the match the rules were tuned on); otherwise unmeasured.
 
 assister_name:
-  enabled: yes
+  enabled: no
   app_rebuild_needed: no
   what_it_does: Names the player who passed to the scorer (last team-mate pass, or commentary).
   accuracy: Unmeasured.
@@ -54,6 +60,14 @@ score_jump_goals:
   app_rebuild_needed: no
   what_it_does: When the score graphic jumps by one for EACH team between two highlight clips (0-1 to 1-2), adds the goal it would otherwise miss. The goal gets the right team, but its time and scorer are a guess when nothing else saw it.
   accuracy: Measured 7 Nov 2026 on Levante-Sevilla - the extra Sevilla goal was placed at 77.5 s, the real one was at 58 s (wrong time), so it is off. The final score comes from the graphic either way.
+
+# ---- Written recap --------------------------------------------------------
+
+written_summary:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Offers an English recap of saved clip events using the local Ollama model.
+  accuracy: Recap sentences use the saved event detections.
 
 # ---- Other events ---------------------------------------------------------
 
@@ -76,7 +90,7 @@ detect_fouls:
   accuracy: Weak. The one checked foul was probably a false alarm and a real one was missed.
 
 foul_double_check:
-  enabled: yes
+  enabled: no
   app_rebuild_needed: no
   what_it_does: A foul is only reported when two kinds of evidence agree (player contact, the action-spotting model's "foul", a free kick or card spotted right after, the commentator saying "foul" / "booked"). Off = player contact alone is enough (more fouls, more false ones).
   accuracy: Unmeasured - no test clip with labelled fouls yet. Contact alone was wrong on the only checked foul.
@@ -94,13 +108,13 @@ detect_cards:
   accuracy: Tested on made-up frames only; needs the referee large on screen.
 
 card_double_check:
-  enabled: yes
+  enabled: no
   app_rebuild_needed: no
   what_it_does: A card is only reported when two kinds of evidence agree (the action-spotting model's card, the referee's raised card, the commentator saying "booked" / "yellow card", a foul just before) or the model is very sure.
   accuracy: Unmeasured - no test clip contains a card.
 
 detect_penalties:
-  enabled: no
+  enabled: yes
   app_rebuild_needed: no
   what_it_does: Finds penalty kicks.
   accuracy: Tested on made-up frames only.

@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
+import logging
 import re
 import threading
 from time import perf_counter
@@ -15,6 +16,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from feature_flags import load_features
 from highlights import REEL_FILE_NAME, clips_from_events
 from scorer_identifier import format_goal_event
 from team_assigner import (
@@ -27,7 +29,7 @@ from team_assigner import (
     safe_player_crop,
 )
 
-from .. import cleanup
+from .. import cleanup, written_summary
 from ..pipeline_runtime import job_queue, model_cache
 from ..database import SessionLocal, get_db
 from ..models import Event, Match, Occurrence, Play, Player, Team, User
@@ -35,6 +37,7 @@ from ..roster import find_team, resolve_team
 from ..schemas import TeamConfirmationRequest, VideoUrlRequest
 
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["processing"])
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UPLOAD_DIR = PROJECT_ROOT / "backend" / "uploads"
@@ -88,7 +91,20 @@ def _get_tracker():
 
 def _set_job(job_id: str, **changes) -> None:
     with _jobs_lock:
-        _jobs[job_id].update(changes)
+        job = _jobs[job_id]
+        old_status = job["status"]
+        job.update(changes)
+        observer = job.get("observer") if old_status != job["status"] else None
+        snapshot = dict(job) if observer else None
+    if observer:
+        _notify_observer(observer, snapshot)
+
+
+def _notify_observer(observer, snapshot) -> None:
+    try:
+        observer(snapshot)
+    except Exception:
+        log.exception("Could not checkpoint batch job %s", snapshot["job_id"])
 
 
 def _job_snapshot(job_id: str) -> dict[str, Any] | None:
@@ -119,20 +135,24 @@ def sweep_media() -> None:
 def _release_job_files(job_id: str) -> None:
     """A finished job no longer needs its uploaded source video."""
     job = _job_snapshot(job_id)
-    if job is not None:
+    if job is not None and not job.get("observer"):
         cleanup.delete_upload(job.get("video_path"), UPLOAD_DIR)
     sweep_media()
 
 
-def _create_job(video_path: Path, user_id: int | None) -> str:
+def _create_job(
+    video_path: Path, user_id: int | None, *,
+    observer: Callable[[dict], None] | None = None,
+) -> str:
     job_id = str(uuid4())
     with _jobs_lock:
         _jobs[job_id] = {
             "job_id": job_id,
-            "status": "uploaded",
-            "stage": "Video uploaded",
+            "status": "queued" if observer else "uploaded",
+            "stage": "Queued for kit detection" if observer else "Video uploaded",
             "progress_percent": 10,
             "video_path": str(video_path),
+            "observer": observer,
             "user_id": user_id,
             "team_a_name": None,
             "team_a_color": None,
@@ -750,13 +770,19 @@ def confirm_teams(
     payload: TeamConfirmationRequest,
     background_tasks: BackgroundTasks,
 ):
-    team_1_name, team_2_name = _confirmed_team_names(payload)
+    return _queue_analysis(job_id, _confirmed_team_names(payload))
+
+
+def _queue_analysis(job_id: str, names: tuple[str, str], *, batch: bool = False):
+    team_1_name, team_2_name = names
     if team_1_name.casefold() == team_2_name.casefold():
         raise HTTPException(status_code=422, detail="Choose a different team for each kit.")
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="Processing job not found.")
+        if bool(job.get("observer")) != batch:
+            raise HTTPException(409, detail="Confirm this clip from its batch screen.")
         if job["status"] != "awaiting_team_confirmation":
             raise HTTPException(
                 status_code=409,
@@ -776,6 +802,10 @@ def confirm_teams(
                 "progress_percent": 14,
             }
         )
+        observer = job.get("observer")
+        snapshot = dict(job) if observer else None
+    if observer:
+        _notify_observer(observer, snapshot)
     job_queue.submit(_process_job, job_id)
     return {"job_id": job_id, "status": "queued"}
 
@@ -850,6 +880,17 @@ def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
 def _detected(occurrence_by_event: dict, event: Event, field: str):
     occurrence = occurrence_by_event.get(event.event_id)
     return getattr(occurrence, field, None) if occurrence is not None else None
+
+
+@router.post("/api/matches/{match_id}/written-summary")
+def write_match_summary(match_id: int):
+    features = load_features()
+    if not features["written_summary"]:
+        raise HTTPException(409, "Written summaries are disabled on the server.")
+    with SessionLocal() as db:
+        saved_match = get_match_summary(match_id, db)
+    model, summary = written_summary.generate(saved_match, features)
+    return {"match_id": match_id, "model": model, "summary": summary}
 
 
 @router.get("/api/matches/{match_id}")

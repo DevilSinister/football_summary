@@ -1383,6 +1383,28 @@ stored by `identity.PlayerGallery` in `data/player_gallery/<normalised team>/<sh
 
 ---
 
+### Multiple videos for one match
+
+The Flutter upload screen reads `batch_uploads` from `/api/features`. The
+`/api/batches` routes in `backend/routers/batches.py` submit and track ordered
+clips, confirm the same teams across clips, and let users retry or exclude
+failed clips. Each clip has its own analysis result. `backend/batch_media.py`
+uses detected match clocks when available to order the combined reel.
+
+### Written clip recap
+
+`POST /api/matches/{match_id}/written-summary` reads a saved match and returns
+`match_id`, `model`, and `summary`. The request body is empty. If the saved
+footage has no enabled events, `model` is null and `summary` explains why.
+
+The backend builds candidate sentences from saved event types, clip timestamps,
+teams, and player roles. Ollama at `http://127.0.0.1:11434/api/chat` selects
+sentences, and the backend validates and orders them chronologically. Install
+the default model with `ollama pull gemma3:4b`. Use `FOOTY_SUMMARY_MODEL` to
+select a different installed model. Each API process allows one generation at
+a time. The results screen offers a retry for model errors and keeps the
+generated recap visible until the screen closes.
+
 ## 6. Database
 
 ### 6.1 Connection

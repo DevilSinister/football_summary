@@ -156,6 +156,27 @@ a name in the database.
 
 ---
 
+### Multiple videos for one match
+
+On the Flutter upload screen, tap **Select multiple videos** and choose up to
+20 clips from the same match. Use the arrows to arrange the clips before
+starting analysis. The `batch_uploads` switch in `features.yaml` controls
+whether the app offers batch uploads.
+
+### Written clip recaps
+
+Open a saved match in Flutter and tap **Generate written summary** under the
+scoreboard. Use `written_summary` in `features.yaml` to show or hide the card
+and enable or disable generation.
+Regenerate or reopen the recap after changing flags. The recap uses the current
+event and player-name flags even for older matches. It can only name players
+whose names were saved during analysis.
+For a batch, choose **Open video results** on the clip you want to recap.
+
+Run Ollama on the FastAPI computer and install the local model with
+`ollama pull gemma3:4b`. The recap uses saved event detections. Footage with
+no enabled events returns an empty-state message without calling the model.
+
 ## 4. Everyday commands
 
 Open **PowerShell**, then copy and paste one line at a time.
