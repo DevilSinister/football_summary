@@ -1412,6 +1412,23 @@ untimed clips in upload order. FFmpeg and FFprobe normalize and join the chunk
 highlights, including mixed resolutions and clips without audio. The result is
 a highlight reel. Match scores and event timelines remain per chunk.
 
+### 5.9 Written clip recap
+
+`POST /api/matches/{match_id}/written-summary` reads a saved match and returns
+`match_id`, `model`, and `summary`. The request body is empty. If no enabled
+events were recorded, the summary reports that and `model` is null. The Flutter
+card displays the recap until its results screen is closed.
+
+The endpoint sends structured event types, clip timestamps, teams, role-based
+player names, and counts to the local Ollama server at
+`http://127.0.0.1:11434/api/chat`. The prompt covers the uploaded clip. It avoids
+interpreting the broadcast scoreboard as an outcome for that clip. Install the
+default model with `ollama pull gemma3:4b`. Set `FOOTY_SUMMARY_MODEL` on the FastAPI
+process to use a different installed model. The endpoint allows one generation at
+a time per server process. The Flutter card exposes a retry for timeouts, busy
+responses, and model errors. The `written_summary` switch controls new recap
+requests and shows or hides the card.
+
 ## 6. Database
 
 ### 6.1 Connection

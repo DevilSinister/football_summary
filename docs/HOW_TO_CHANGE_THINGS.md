@@ -175,6 +175,17 @@ Change batch endpoints and retry behavior in `backend/routers/batches.py`, clock
 reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow in
 `lib/screens/ai_video_upload.dart` and `lib/screens/batch_analysis_screen.dart`.
 
+### Written clip recaps
+
+Open a saved clip in Flutter and tap **Generate written summary** under the
+scoreboard. For a batch, open **Open video results** on the clip you want to recap.
+Switch new recap requests on or off using `written_summary` in `features.yaml`.
+
+Run Ollama on the FastAPI computer and download the local model once with
+`ollama pull gemma3:4b`. The backend sends saved event facts to Ollama. The uploaded
+video stays in Footy AI. A clip with no enabled events can show its empty-state
+message without the model.
+
 ## 4. Everyday commands
 
 Open **PowerShell**, then copy and paste one line at a time.

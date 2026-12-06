@@ -37,6 +37,7 @@ class Feature:
 # which are on by default.
 FEATURES: Tuple[Feature, ...] = (
     Feature("batch_uploads", "Multi-video analysis", True),
+    Feature("written_summary", "Written clip recap", True),
     Feature("detect_goals", "Goals", True, ("goal",)),
     Feature("goal_scorer_name", "Goal scorer name", True),
     Feature("assister_name", "Assist name", True),

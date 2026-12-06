@@ -35,6 +35,12 @@ batch_uploads:
   what_it_does: Analyses multiple videos of the same match and combines their highlights.
   accuracy: Confirmed broadcast clocks are ordered first. Other chunks keep their upload order.
 
+written_summary:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Writes a commentary-style recap of a saved clip using a local Ollama model.
+  accuracy: Uses saved event detections. Recap accuracy depends on those detections and the model.
+
 # ---- Goals ----------------------------------------------------------------
 
 detect_goals:

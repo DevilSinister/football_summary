@@ -1,0 +1,74 @@
+"""Cover recap facts, service errors and the saved-match endpoint."""
+
+import unittest
+from unittest.mock import patch
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import test_persist_match  # noqa: F401
+from backend import written_summary
+from backend.routers import processing
+
+
+def saved_match():
+    return {
+        "teams": [{"teamId": 1, "teamName": "Chelsea"}],
+        "play": [{"playId": 1, "teamId": 1, "score": 5}],
+        "events": [
+            {"eventId": 1, "eventType": "goal", "timeSec": 19.2, "description": "unused"},
+            {"eventId": 2, "eventType": "yellow_card", "timeSec": 4},
+        ],
+        "occurBy": [
+            {"eventId": 1, "playId": 1, "teamName": None,
+             "role": "assister", "detectedPlayerName": "Pedro Neto"},
+            {"eventId": 1, "playId": 1, "teamName": None,
+             "role": "scorer", "detectedPlayerName": "Cole Palmer"},
+        ],
+    }
+
+
+class WrittenSummaryTests(unittest.TestCase):
+    def test_facts_use_confirmed_roles_and_enabled_saved_events(self):
+        facts = written_summary.clip_facts(saved_match(), {"goal"})
+        self.assertEqual(facts, {
+            "teams": ["Chelsea"],
+            "recorded_event_counts": {"goal": 1},
+            "selected_events": [{
+                "type": "goal", "clip_time_seconds": 19, "team": "Chelsea",
+                "players": {"assister": "Pedro Neto", "scorer": "Cole Palmer"},
+            }],
+        })
+
+    def test_empty_clip_needs_no_model(self):
+        with patch.object(written_summary.httpx, "post") as post:
+            model, text = written_summary.generate(saved_match(), {"foul"})
+        self.assertIsNone(model)
+        self.assertIn("No match events", text)
+        post.assert_not_called()
+
+    def test_summary_endpoint_uses_saved_facts_and_handles_retry(self):
+        app = FastAPI()
+        app.include_router(processing.router)
+        request = httpx.Request("POST", written_summary.CHAT_URL)
+        reply = httpx.Response(200, request=request, json={
+            "message": {"content": "Cole Palmer scores for Chelsea after 19 seconds."},
+        })
+        with TestClient(app) as client, patch.object(
+            processing, "get_match_summary", return_value=saved_match(),
+        ) as get_match, patch.object(
+            written_summary.httpx, "post",
+            side_effect=[httpx.ConnectError("offline", request=request), reply],
+        ) as post:
+            first = client.post("/api/matches/42/written-summary")
+            second = client.post("/api/matches/42/written-summary")
+        self.assertEqual(first.status_code, 503)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(second.json()["match_id"], 42)
+        self.assertIn("Cole Palmer", second.json()["summary"])
+        self.assertEqual(get_match.call_args.args[0], 42)
+        self.assertEqual(post.call_args.args[0], written_summary.CHAT_URL)
+        messages = post.call_args.kwargs["json"]["messages"]
+        self.assertIn("Cole Palmer", messages[1]["content"])
+        self.assertNotIn("unused", messages[1]["content"])
