@@ -41,6 +41,22 @@ from backend.routers import processing  # noqa: E402
 
 
 class PersistMatchTests(unittest.TestCase):
+    def test_match_list_includes_saved_teams_and_scores(self):
+        with _fake_database.SessionLocal() as db:
+            home = db.scalar(select(models.Team).where(models.Team.team_name == "Real Madrid"))
+            away = models.Team(team_name="Liverpool")
+            match = models.Match(status="completed")
+            db.add_all([away, match])
+            db.flush()
+            db.add_all([
+                models.Play(match_id=match.match_id, team_id=home.team_id, score=2),
+                models.Play(match_id=match.match_id, team_id=away.team_id, score=3),
+            ])
+            db.commit()
+            result = processing.get_matches(db=db)
+        self.assertEqual([team["teamName"] for team in result[0]["teams"]], ["Real Madrid", "Liverpool"])
+        self.assertEqual([team["score"] for team in result[0]["teams"]], [2, 3])
+
     def setUp(self):
         _Base.metadata.drop_all(_engine)
         _Base.metadata.create_all(_engine)

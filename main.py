@@ -1570,6 +1570,10 @@ def process_video(args, progress_cb=None):
     for event in pending_events:
         event["description"] = describe_event(event)
 
+    detections_cb = getattr(args, "detections_cb", None)
+    if detections_cb is not None:
+        detections_cb(pending_events)
+
     # One clip per passage of play, cut at the camera shots, with the source
     # audio; the reel joins them.
     if config.highlight_clips:

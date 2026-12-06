@@ -1430,6 +1430,31 @@ a time per server process. The Flutter card exposes a retry for timeouts, busy
 responses, and model errors. The `written_summary` switch controls new recap
 requests and shows or hides the card.
 
+### 5.10 Processing presentation and match identity
+
+`GET /api/processing/status/{job_id}` includes an optional `detections` list of
+`{id, label}` records. `main.process_video` invokes the optional
+`args.detections_cb` after event fusion, replay removal and name switches, before
+highlight export. The backend publishes confirmed goal totals and scoring teams
+through that callback. Batch polling passes the same records through for active
+chunks. This avoids presenting provisional/replayed goals as confirmed results.
+
+Flutter's shared `AnalysisProgress` presents timed generic football activities
+separately from server detections. A moving accent continues independently of the
+determinate server percentage (capped below 100 until completion). Motion and
+activity updates pause on connection errors, failure or team confirmation;
+reduced-motion settings suppress animation. No frame counts or raw internal
+stages are rendered. Kit-photo confirmation and polling/navigation remain intact.
+
+`GET /api/matches` now includes `teams: [{teamId, teamName, score}]`, ordered by
+saved play ID. The query eager-loads plays and teams to avoid one query per match.
+Flutter `MatchScoreHeader` shares the crest/name/score layout across history,
+home, highlights and results; absent list scores display dashes. Crest aliases
+use the same normalized names as team search, referencing PNGs from the pinned
+[football-logos catalog](https://github.com/luukhopman/football-logos). Logos remain
+their respective clubs' marks. Unmapped teams (including national teams) and
+network failures show initials in a shield. No database migration is needed.
+
 ## 6. Database
 
 ### 6.1 Connection

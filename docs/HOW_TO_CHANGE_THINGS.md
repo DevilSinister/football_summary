@@ -186,6 +186,26 @@ Run Ollama on the FastAPI computer and download the local model once with
 video stays in Footy AI. A clip with no enabled events can show its empty-state
 message without the model.
 
+Recaps apply the current event and player-name switches, including for older
+matches. Regenerate the recap after changing flags; names must have been saved
+during analysis to appear.
+
+### Processing screens and match headers
+
+The Flutter processing screen uses `lib/widgets/analysis_progress.dart` for its
+green loading bar and activity timeline. It is shared with the multi-video
+screen. General activities appear over time; goal counts and scoring teams come
+from confirmed server detections. Frame numbers and internal audio-processing
+steps are not displayed. The animated bar keeps moving independently of activity
+messages, while its percentage remains the server's actual progress.
+
+Change the centered team names, score and side crests in
+`lib/widgets/match_score_header.dart`. The home list, match history, highlights
+and results use this shared header. `GET /api/matches` includes the saved teams
+and scores so the lists do not need to show match numbers. Crest mappings live in
+`lib/models/team_crests.dart`; unknown teams and unavailable images use a shield
+with initials. Club images need an internet connection.
+
 ## 4. Everyday commands
 
 Open **PowerShell**, then copy and paste one line at a time.

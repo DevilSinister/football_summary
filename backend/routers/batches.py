@@ -27,7 +27,7 @@ MAX_CHUNKS = 20
 FORMATS = {".mp4", ".mov", ".avi", ".mkv"}
 LOCK = RLock()
 log = logging.getLogger(__name__)
-JOB_FIELDS = ("status", "stage", "progress_percent", "team_candidates", "error")
+JOB_FIELDS = ("status", "stage", "progress_percent", "team_candidates", "error", "detections")
 
 
 def _folder(batch_id: str) -> Path:

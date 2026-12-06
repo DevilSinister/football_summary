@@ -14,7 +14,7 @@ import numpy as np
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from feature_flags import load_features
 from highlights import REEL_FILE_NAME, clips_from_events
@@ -539,6 +539,21 @@ def _process_job(job_id: str) -> None:
                 ),
             )
 
+        def report_detections(events) -> None:
+            """Publish confirmed events after fusion/replay removal, before export."""
+            goals = [event for event in events if event.get("event") == "goal"]
+            names = {1: job["team_a_name"], 2: job["team_b_name"]}
+            detections = []
+            if goals:
+                count = len(goals)
+                detections.append({"id": "goals", "label": f"{count} goal{'s' if count != 1 else ''} detected"})
+                for index, event in enumerate(goals):
+                    scorer = event.get("scorer") or {}
+                    name = names.get(scorer.get("team_id")) or event.get("team_name")
+                    if name:
+                        detections.append({"id": f"goal-{index}", "label": f"{name} scored"})
+            _set_job(job_id, detections=detections, stage="Preparing highlights")
+
         clip_dir = CLIP_DIR / job_id
         arguments = SimpleNamespace(
             video=job["video_path"],
@@ -554,6 +569,7 @@ def _process_job(job_id: str) -> None:
             squads={1: _db_squad(job["team_a_name"]), 2: _db_squad(job["team_b_name"])},
             confirmed_team_centers=True,
             return_pipeline_result=True,
+            detections_cb=report_detections,
             team_a_name=job["team_a_name"],
             team_a_color=job["team_a_color"],
             team_b_name=job["team_b_name"],
@@ -844,6 +860,7 @@ def job_status(job_id: str):
             "stage",
             "progress_percent",
             "team_candidates",
+            "detections",
             "error",
         )
     }
@@ -861,7 +878,9 @@ def job_result(job_id: str):
 
 @router.get("/api/matches")
 def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
-    statement = select(Match).order_by(Match.match_date.desc())
+    statement = select(Match).options(
+        selectinload(Match.plays).selectinload(Play.team)
+    ).order_by(Match.match_date.desc())
     if user_id is not None:
         statement = statement.where(Match.user_id == user_id)
     matches = db.scalars(statement).all()
@@ -872,6 +891,11 @@ def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
             "location": match.location,
             "userId": match.user_id,
             "status": match.status,
+            "teams": [
+                {"teamId": play.team_id, "teamName": play.team.team_name, "score": play.score}
+                for play in sorted(match.plays, key=lambda play: play.play_id)
+                if play.team is not None
+            ],
         }
         for match in matches
     ]
