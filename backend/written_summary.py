@@ -43,7 +43,7 @@ def clip_facts(saved_match: dict, features: dict[str, bool]) -> dict:
         participants[actor["eventId"]].append(actor)
 
     events = []
-    for event in saved_match["events"]:
+    for index, event in enumerate(saved_match["events"]):
         kind = event["eventType"].lower()
         if kind not in enabled_events:
             continue
@@ -54,6 +54,9 @@ def clip_facts(saved_match: dict, features: dict[str, bool]) -> dict:
         facts = {"type": kind}
         if event["timeSec"] is not None:
             facts["clip_time_seconds"] = round(event["timeSec"])
+        if "videoIndex" in event:
+            facts["video_number"] = event["videoIndex"]
+            facts["match_order"] = index
         if primary:
             team = primary["teamName"] or plays.get(primary["playId"])
             if team:
@@ -69,7 +72,7 @@ def clip_facts(saved_match: dict, features: dict[str, bool]) -> dict:
         events.append(facts)
 
     def time(event):
-        return event.get("clip_time_seconds", float("inf"))
+        return event.get("match_order", event.get("clip_time_seconds", float("inf")))
 
     ranked = sorted(events, key=lambda event: (_EVENT_PRIORITY.get(event["type"], 4), time(event)))
     # Reserve a candidate for each detected type, even in pass-heavy clips.
@@ -126,13 +129,22 @@ def _event_sentences(event: dict) -> tuple[str, str]:
             action += f" for {team}"
 
     timestamp = event.get("clip_time_seconds")
+    video = event.get("video_number")
     if timestamp is None:
+        if video is not None:
+            sentence = f"Video {video}: {action}."
+            return sentence, sentence
         sentence = f"{action}."
         return sentence, sentence
     # Preserve names and team capitalization when moving the time phrase.
     first = action if team and action.startswith(team) else action[:1].lower() + action[1:]
     if any(action.startswith(name) for name in players.values()):
         first = action
+    if video is not None:
+        return (
+            f"In video {video} at {timestamp} seconds, {first}.",
+            f"{action} in video {video} at {timestamp} seconds.",
+        )
     return f"At {timestamp} seconds, {first}.", f"{action} at {timestamp} seconds."
 
 

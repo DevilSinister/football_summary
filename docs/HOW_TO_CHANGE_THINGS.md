@@ -159,12 +159,18 @@ a name in the database.
 ### Multi-video analysis
 
 On the Flutter upload screen, choose **Select multiple videos** to add 2–20 files
-from the same match. Put the clips in fallback playback order before uploading.
-Confirm the two teams from the kit photos on each clip. Completed clips can be
-opened while other clips are still processing. Retry or exclude a failed clip
-from the batch screen. The combined highlight becomes available when all included
-clips finish. **Open last video batch** on the upload screen reopens the most
-recent batch for this account and server on the device.
+from the same match. Put the clips in processing order before uploading.
+Confirm the two teams from the first video's kit photos. Later videos reuse those
+teams automatically when the kits match. If a kit match is unclear, assign the
+same two teams to the new photos. The first completed video opens the match
+summary. The bottom bar shows which video is processing and how many are queued.
+The timeline updates as each video finishes. Retry or exclude a failed video
+to resume its queue.
+
+The **Master reel** appears above the score. For a single video, it is available
+with the results. For multiple videos, it becomes available after the included
+videos finish and the server builds the reel. **Open last video batch** on the
+upload screen reopens the most recent batch for this account and server.
 
 Use `batch_uploads` in `features.yaml` to control new batch uploads. Broadcast
 clock ordering uses `read_scoreboard`. Clips with a confirmed clock play first.
@@ -172,13 +178,14 @@ Untimed clips keep their upload order. `highlight_clips` controls whether the
 existing pipeline exports the clips needed for the combined reel.
 
 Change batch endpoints and retry behavior in `backend/routers/batches.py`, clock
-reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow in
-`lib/screens/ai_video_upload.dart` and `lib/screens/batch_analysis_screen.dart`.
+reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow
+in `lib/screens/ai_video_upload.dart`, `lib/screens/batch_analysis_screen.dart`,
+and `lib/screens/ai_match_summary.dart`.
 
 ### Written clip recaps
 
-Open a saved clip in Flutter and tap **Generate written summary** under the
-scoreboard. For a batch, open **Open video results** on the clip you want to recap.
+Open the match summary in Flutter and tap **Generate written summary** under the
+scoreboard. A batch recap covers the included videos after they finish.
 Switch new recap requests on or off using `written_summary` in `features.yaml`.
 
 Run Ollama on the FastAPI computer and download the local model once with

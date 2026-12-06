@@ -1393,24 +1393,36 @@ controls creation. Existing batches remain accessible.
 | Route | Result |
 | --- | --- |
 | `GET /api/batches/{batch_id}` | Batch and chunk progress, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |
-| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the same two roster teams for each chunk, in the order shown by its kit photos |
+| `GET /api/batches/{batch_id}/summary` | Merged match summary for completed videos, with clip-relative times, one-based source video numbers, and the master reel URL when ready |
+| `POST /api/batches/{batch_id}/written-summary` | Written recap of the merged events |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the match teams for the first video or resolve an ambiguous kit assignment on a later one |
 | `POST /api/batches/{batch_id}/chunks/{chunk_id}/retry` | Retry a failed chunk from its saved upload |
 | `POST /api/batches/{batch_id}/chunks/{chunk_id}/exclude` | Exclude a failed chunk while keeping at least one included chunk |
 | `POST /api/batches/{batch_id}/retry-highlight` | Retry failed reel assembly after all included chunks complete |
 | `GET /api/batches/{batch_id}/highlight` | Combined MP4 when a reel was produced |
 
-Each chunk uses the existing serial job queue, pipeline, and saved match summary.
+Each batch starts one video at a time in upload order. Later videos stay pending
+until the current video completes. They compare both detected kit colors with the
+confirmed reference in Lab color space and reuse the two team names when the
+assignment is unambiguous. The app offers the confirmed pair for manual kit
+assignment when the colors are unclear. A failed video pauses its batch until
+the user retries or excludes it. Each video keeps its own persisted analysis.
 Batch state is checkpointed under `backend/uploads/batches/`. The server restores
 completed chunks from their checkpoint or saved SQL match and makes interrupted
-chunks retryable after a restart. Completed and excluded chunk sources are
+chunks retryable after a restart. Pending videos remain queued. Completed and excluded chunk sources are
 removed. Unfinished and failed sources stay available for retry. Keep the batch
 directory to retain the combined reels and their manifests.
 
 When scoreboard reading is on, two consistent advancing OCR readings confirm a
 broadcast clock. Readable clips are ordered by period and time, followed by
 untimed clips in upload order. FFmpeg and FFprobe normalize and join the chunk
-highlights, including mixed resolutions and clips without audio. The result is
-a highlight reel. Match scores and event timelines remain per chunk.
+highlights, including mixed resolutions and clips without audio. The Flutter
+batch screen polls progress every three seconds and opens the shared match
+summary as soon as a video finishes. It refreshes the timeline after each
+completion, preserving event clip links and identifying their source video.
+The score uses the higher of the largest saved score and the total detected
+goals attributed to each team, since broadcast scores can already be cumulative.
+Overlapping source footage can still report the same play more than once.
 
 ### 5.9 Written clip recap
 
@@ -1986,7 +1998,7 @@ verify on a device.
   starting with `/` is prefixed with `AppConfig.processingApiBaseUrl`; an
   absolute file-system path is converted by finding the `clips` (or `events`)
   segment and rebuilding `/api/processing/clips/<jobId>/<file>`.
-- The app does not use `reelUrl` or `clipStartSec`/`clipEndSec` yet.
+- The match summary plays `reelUrl` in the Master reel section above the score. The event player starts at the beginning of each clip.
 
 ### 7.4 Services and models in brief
 
@@ -2453,7 +2465,7 @@ rates.
 | Shirt numbers | fixture clips | none readable at 480p; #27 and #22 read at 1080p | Wider reading (2026-10-16) produced more chances of a wrong number. |
 | Re-identification | 14 tracklets on the 1080p clip | top-1 among team-mates 32-40% (chance ~15-20%) | Pedestrian OSNet; only nudges the belief. |
 | Team detection at upload | POR-EGY on 2026-11-06 | awaiting confirmation 11 s after upload; 6 images per kit | KMeans can split one team into two "kits"; "Another player" cannot fix that. |
-| Highlight clips | ffmpeg integration tests and two CLI runs | correct cut-aware starts; clips <= 10 s; H.264+AAC, faststart | The app does not yet use the reel or seek to the event inside a merged clip. |
+| Highlight clips | ffmpeg integration tests and two CLI runs | correct cut-aware starts; clips <= 10 s; H.264+AAC, faststart | Playback starts from the beginning of the reel or individual event clip. |
 
 ### 10.2 Speed
 
