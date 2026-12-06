@@ -55,7 +55,7 @@ class WrittenSummaryTests(unittest.TestCase):
         with patch.object(written_summary.httpx, "post") as post:
             model, text = written_summary.generate(saved_match(), {"detect_goals": False})
         self.assertIsNone(model)
-        self.assertIn("No match events", text)
+        self.assertIn("no match events", text)
         post.assert_not_called()
 
     def test_rejects_unrecorded_events_and_ignores_model_prose(self):
@@ -75,6 +75,8 @@ class WrittenSummaryTests(unittest.TestCase):
         match = saved_match()
         match["teams"].append({"teamId": 2, "teamName": "Everton"})
         match["play"].append({"playId": 2, "teamId": 2, "score": 2})
+        for event in match["events"]:
+            event["videoIndex"] = event["eventId"]
         match["occurBy"].append({
             "eventId": 2, "playId": 2, "teamName": None,
             "role": "player", "detectedPlayerName": "Jordan Pickford",
@@ -85,15 +87,17 @@ class WrittenSummaryTests(unittest.TestCase):
         ) as post:
             _, score_first = written_summary.generate(match, {**GOALS, "detect_cards": True})
             _, player_first = written_summary.generate(match, {**GOALS, "detect_cards": True})
-        self.assertTrue(score_first.startswith("The recorded scoreline was Chelsea 5–2 Everton"))
+        self.assertTrue(score_first.startswith("The score stood at Chelsea 5–2 Everton"))
         self.assertTrue(player_first.startswith("Cole Palmer"))
-        self.assertIn("the assist coming from Pedro Neto", score_first)
-        self.assertIn("\n\nElsewhere in the footage, Jordan Pickford was shown a yellow card.", score_first)
+        self.assertIn("Pedro Neto supplying the assist", score_first)
+        self.assertIn("\n\nJordan Pickford was shown a yellow card.", score_first)
+        for recap in (score_first, player_first):
+            self.assertNotRegex(recap.lower(), r"\b(video|footage|captured|detected|picked up|recorded)\b")
         payload = post.call_args.kwargs["json"]
         facts = json.loads(payload["messages"][1]["content"])
         self.assertEqual(facts["recorded_score"], {"Chelsea": 5, "Everton": 2})
         self.assertEqual([(event["id"], event["type"]) for event in facts["selected_events"]],
-                         [(1, "yellow_card"), (2, "goal")])
+                         [(1, "goal"), (2, "yellow_card")])
         self.assertNotIn("sentence_options_by_event", facts)
 
     def test_summary_endpoint_uses_saved_facts_and_handles_retry(self):
@@ -147,7 +151,7 @@ class WrittenSummaryTests(unittest.TestCase):
         self.assertEqual(second.status_code, 200, second.text)
         for name in ("Pedro Neto", "Cole Palmer", "Robert Sanchez"):
             self.assertNotIn(name, first_prompt)
-        self.assertEqual(first.json()["summary"], "The standout moment came when Chelsea found the net.")
+        self.assertEqual(first.json()["summary"], "Chelsea found the net.")
         second_prompt = post.call_args_list[1].kwargs["json"]["messages"][1]["content"]
         self.assertIn("Robert Sanchez", second_prompt)
         self.assertIn("Robert Sanchez made a save", second.json()["summary"])

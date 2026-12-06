@@ -112,7 +112,7 @@ def _event_action(event: dict):
         elif team:
             action = f"{team} found the net"
         else:
-            action = "a goal was recorded"
+            action = "the ball found the net"
         if assister := players.get("assister"):
             action += f" with {assister} supplying the assist"
         return action
@@ -128,12 +128,12 @@ def _event_action(event: dict):
     if kind == "penalty" and (taker := players.get("taker")):
         return f"{taker} took a penalty"
     if kind == "shot" and (shooter := players.get("shooter")):
-        return f"{shooter} recorded a shot on target"
+        return f"{shooter} put a shot on target"
     if kind in ("pass", "cross") and (passer := players.get("passer")):
         return f"{passer} played a {kind}" + (f" to {players['receiver']}" if players.get("receiver") else "")
     label = kind.replace("_", " ")
     article = "an" if label[0] in "aeiou" else "a"
-    return f"{article} {label} was recorded" + (f" involving {team}" if team else "")
+    return f"play featured {article} {label}" + (f" involving {team}" if team else "")
 
 
 def _scoreline(facts: dict) -> str:
@@ -144,30 +144,23 @@ def _scoreline(facts: dict) -> str:
     return f"{home} {home_goals}–{away_goals} {away}"
 
 
-def _opening(event: dict, facts: dict, score: str, angle: str) -> str:
+def _opening(event: dict, score: str, angle: str) -> str:
     action = _event_action(event)
     players = event.get("players", {})
     scorer, assister = players.get("scorer"), players.get("assister")
     team = event.get("team")
-    only_goal = facts["recorded_event_counts"].get("goal") == 1
     if angle == "score" and score:
         if scorer:
-            credit = f", with the assist coming from {assister}" if assister else ""
-            return f"The recorded scoreline was {score}, with {scorer} on the scoresheet{credit}."
-        return f"The recorded scoreline was {score}. The standout moment came when {action}."
-    if scorer:
-        goal = "the only goal captured in the footage" if only_goal else "one of the goals captured"
+            credit = f" and {assister} supplying the assist" if assister else ""
+            return f"The score stood at {score}, with {scorer} on the scoresheet{credit}."
+        return f"The score stood at {score}. {action[0].upper() + action[1:]}."
+    if angle == "player" and scorer:
         club = f" for {team}" if team else ""
-        if angle == "player":
-            text = f"{scorer} took centre stage{club}, scoring {goal}"
-        else:
-            text = f"{goal.capitalize()} came from {scorer}{club}"
+        text = f"{scorer} took centre stage{club} with a goal"
         if assister:
             text += f", with {assister} supplying the assist"
         return text + "."
-    if video := event.get("video_number"):
-        return f"Video {video} supplied the standout moment when {action}."
-    return f"The standout moment came when {action}."
+    return action[0].upper() + action[1:] + "."
 
 
 def _compose(plan: dict, facts: dict) -> str:
@@ -182,19 +175,13 @@ def _compose(plan: dict, facts: dict) -> str:
     # puts a lower-priority play ahead of it.
     lead = min([*selected, *events], key=lambda event: _EVENT_PRIORITY.get(event["type"], 4))
     score = _scoreline(facts)
-    opening = _opening(lead, facts, score, angle)
+    opening = _opening(lead, score, angle)
 
     followups = [event for event in selected if event is not lead]
     if not followups:
         followups = [event for event in events if event is not lead][:1]
     named = [event for event in followups if event.get("team") or event.get("players")]
-    extra = []
-    for event in named[:2]:
-        action = _event_action(event)
-        if video := event.get("video_number"):
-            extra.append(f"in video {video}, {action}")
-        else:
-            extra.append(action)
+    extra = [_event_action(event) for event in named[:2]]
 
     recounted = Counter(event["type"] for event in [lead, *named[:2]])
     other = []
@@ -210,16 +197,12 @@ def _compose(plan: dict, facts: dict) -> str:
 
     supporting = []
     if extra:
-        supporting.append(f"Elsewhere in the footage, {_join(extra)}.")
+        actions = _join(extra)
+        supporting.append(actions[0].upper() + actions[1:] + ".")
     if other:
-        if score and angle != "score":
-            context = f"Alongside the {score} scoreline, the footage picked up {_join(other[:3])}"
-            score = ""
-        else:
-            context = f"The footage also captured {_join(other[:3])}"
-        supporting.append(context + ".")
+        supporting.append(f"Play also featured {_join(other[:3])}.")
     if score and angle != "score":
-        opening += f" The saved scoreline reads {score}."
+        opening += f" The score stood at {score}."
     if not supporting:
         return opening
     return opening + ("\n\n" if extra or len(other) > 1 else " ") + " ".join(supporting)
@@ -229,7 +212,7 @@ def generate(saved_match: dict, features: dict[str, bool]) -> tuple[str | None, 
     facts = clip_facts(saved_match, features)
     events = facts["selected_events"]
     if not events:
-        return None, "No match events were recorded for this footage with the current analysis features."
+        return None, "There are no match events to recap."
 
     facts["selected_events"] = [
         {"id": index, **event} for index, event in enumerate(events, start=1)

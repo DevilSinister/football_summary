@@ -1455,7 +1455,8 @@ role-based player names, and the recorded score when two team scores are
 available. Ollama at `http://127.0.0.1:11434/api/chat` chooses the lead angle
 and the events to highlight. The backend validates the selected IDs and builds
 the paragraphs from the saved facts, combining a lead incident, score context,
-and related events or counts when available. Install the default model with
+and related events or counts when available. The prose omits source video
+labels and describes the action directly. Install the default model with
 `ollama pull gemma3:4b`. Set `FOOTY_SUMMARY_MODEL` on the FastAPI
 process to use a different installed model. The endpoint allows one generation at
 a time per server process. The Flutter card exposes a retry for timeouts, busy

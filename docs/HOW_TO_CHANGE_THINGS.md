@@ -197,8 +197,8 @@ and `lib/screens/ai_match_summary.dart`.
 ### Written clip recaps
 
 Open the match summary in Flutter and tap **Generate written summary** under the
-scoreboard. The report leads with a standout recorded play and connects the
-other important moments in short paragraphs. A batch recap covers the included
+scoreboard. The report leads with a key play and describes the football action
+in short paragraphs. A batch recap covers the included
 videos after they finish.
 Switch new recap requests on or off using `written_summary` in `features.yaml`.
 
