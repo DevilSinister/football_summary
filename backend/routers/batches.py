@@ -46,6 +46,28 @@ def _load(batch_id: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def match_batch(match: Match, manifests: dict) -> tuple[dict, int] | None:
+    """Find the manifest that owns a saved video, including earlier batches."""
+    source = Path((match.source_video or "").replace("\\", "/"))
+    batch_id = source.parent.name
+    if source.parent.parent.name != "batches" or not re.fullmatch(r"[a-f0-9]{32}", batch_id):
+        return None
+    if batch_id not in manifests:
+        try:
+            with LOCK:
+                manifests[batch_id] = _load(batch_id)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            manifests[batch_id] = None
+    state = manifests[batch_id]
+    if state:
+        for chunk in state["chunks"]:
+            if not chunk["excluded"] and chunk["job_id"] == match.job_id and chunk["source"] == source.name:
+                return state, chunk["index"]
+    return None
+
+
 def _save(state: dict) -> None:
     folder = _folder(state["batch_id"])
     temporary = folder / "state.tmp"
@@ -135,6 +157,8 @@ def _record_job(batch_id: str, chunk_id: str, job: dict) -> None:
                 ),
                 team_candidates=None,
             )
+            if job.get("collect_player_reference"):
+                state.setdefault("player_reference", job.get("collected_player_reference", {}))
         if job["status"] in ("completed", "failed") and state.get("active_chunk_id") == chunk_id:
             state["active_chunk_id"] = None
         _save(state)
@@ -154,7 +178,11 @@ def _create_chunk_job(state: dict, chunk: dict) -> None:
         _record_job(batch_id, chunk_id, job)
 
     chunk.update(
-        job_id=processing._create_job(_source(state, chunk), state["user_id"], observer=observe),
+        job_id=processing._create_job(
+            _source(state, chunk), state["user_id"], observer=observe,
+            collect_player_reference=not any(row["status"] == "completed" for row in state["chunks"]),
+            player_reference=state.get("player_reference"),
+        ),
         status="queued", stage="Queued for kit detection", progress_percent=0,
         error=None, team_candidates=None, clock=None,
     )
@@ -316,7 +344,7 @@ def batch_status(batch_id: str):
         }
 
 
-def _merged_summary(state: dict) -> dict:
+def merged_summary(state: dict, db) -> dict:
     chunks = [
         chunk for chunk in ordered_chunks(state["chunks"])
         if chunk["status"] == "completed" and chunk["match_id"] is not None
@@ -326,37 +354,47 @@ def _merged_summary(state: dict) -> dict:
     teams, plays, players = {}, {}, {}
     events, occurrences = [], []
     best_scores, goal_counts = {}, {}
-    with SessionLocal() as db:
-        for chunk in chunks:
-            summary = processing.get_match_summary(chunk["match_id"], db)
-            teams.update({team["teamId"]: team for team in summary["teams"]})
-            players.update({player["playerId"]: player for player in summary["players"]})
-            plays_by_id = {play["playId"]: play for play in summary["play"]}
-            for play in summary["play"]:
+    match = None
+    team_order = []
+    first_index = min(chunk["index"] for chunk in chunks)
+    for chunk in chunks:
+        summary = processing.get_saved_match_summary(chunk["match_id"], db)
+        if chunk["index"] == first_index:
+            match = summary["match"]
+            team_order = [
+                play["teamId"] for play in sorted(summary["play"], key=lambda row: row["playId"])
+                if play["teamId"] is not None
+            ]
+        teams.update({team["teamId"]: team for team in summary["teams"]})
+        players.update({player["playerId"]: player for player in summary["players"]})
+        plays_by_id = {play["playId"]: play for play in summary["play"]}
+        for play in summary["play"]:
+            team_id = play["teamId"]
+            plays.setdefault(team_id, play)
+            best_scores[team_id] = max(best_scores.get(team_id, 0), play["score"] or 0)
+        primary_actor = {}
+        for row in summary["occurBy"]:
+            primary_actor.setdefault(row["eventId"], row)
+            play = plays_by_id.get(row["playId"])
+            occurrences.append({
+                **row, "playId": plays[play["teamId"]]["playId"] if play else None,
+            })
+        for event in sorted(summary["events"], key=lambda row: row["timeSec"] or 0):
+            events.append({**event, "videoIndex": chunk["index"] + 1})
+            actor = primary_actor.get(event["eventId"], {})
+            play = plays_by_id.get(actor.get("playId"))
+            if event["eventType"] == "goal" and play:
                 team_id = play["teamId"]
-                plays.setdefault(team_id, play)
-                best_scores[team_id] = max(best_scores.get(team_id, 0), play["score"] or 0)
-            primary_actor = {}
-            for row in summary["occurBy"]:
-                primary_actor.setdefault(row["eventId"], row)
-                play = plays_by_id.get(row["playId"])
-                occurrences.append({
-                    **row, "playId": plays[play["teamId"]]["playId"] if play else None,
-                })
-            for event in sorted(summary["events"], key=lambda row: row["timeSec"] or 0):
-                events.append({**event, "videoIndex": chunk["index"] + 1})
-                actor = primary_actor.get(event["eventId"], {})
-                play = plays_by_id.get(actor.get("playId"))
-                if event["eventType"] == "goal" and play:
-                    team_id = play["teamId"]
-                    goal_counts[team_id] = goal_counts.get(team_id, 0) + 1
+                goal_counts[team_id] = goal_counts.get(team_id, 0) + 1
 
     for team_id, play in plays.items():
         # Saved scores can already be cumulative broadcast scores.
         play["score"] = max(best_scores[team_id], goal_counts.get(team_id, 0))
     return {
+        "match": match,
+        "batchId": state["batch_id"],
         "reelUrl": state["reel_url"],
-        "teams": list(teams.values()),
+        "teams": [teams[team_id] for team_id in dict.fromkeys([*team_order, *teams]) if team_id in teams],
         "play": list(plays.values()),
         "events": events,
         "occurBy": occurrences,
@@ -368,7 +406,8 @@ def _merged_summary(state: dict) -> dict:
 def batch_summary(batch_id: str):
     with LOCK:
         state = _load(batch_id)
-    return _merged_summary(state)
+    with SessionLocal() as db:
+        return merged_summary(state, db)
 
 
 @router.post("/{batch_id}/written-summary")
@@ -399,7 +438,7 @@ def confirm_chunk(batch_id: str, chunk_id: str, payload: TeamConfirmationRequest
             raise HTTPException(409, "Detected team colors are unavailable.")
         state["teams"] = teams
         if "active_chunk_id" in state:
-            state["kit_reference"] = {"names": names, "colors": colors}
+            state.setdefault("kit_reference", {"names": names, "colors": colors})
         _save(state)
         return processing._queue_analysis(chunk["job_id"], names, batch=True)
 
@@ -409,7 +448,7 @@ def _recover_match(chunk: dict) -> bool:
         match = db.scalar(select(Match).where(Match.job_id == chunk["job_id"]))
         if match is None:
             return False
-        summary = processing.get_match_summary(match.match_id, db)
+        summary = processing.get_saved_match_summary(match.match_id, db)
     plays = {play["teamId"]: play["score"] for play in summary["play"]}
     counts: dict[str, int] = {}
     for event in summary["events"]:

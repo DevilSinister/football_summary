@@ -1407,6 +1407,13 @@ confirmed reference in Lab color space and reuse the two team names when the
 assignment is unambiguous. The app offers the confirmed pair for manual kit
 assignment when the colors are unclear. A failed video pauses its batch until
 the user retries or excludes it. Each video keeps its own persisted analysis.
+The first successfully analyzed video also samples player appearances using
+OSNet and spends a bounded additional shirt OCR budget on the clearest
+tracks. It checkpoints a representative embedding for a player only when
+the track has repeated appearance observations and independent, confident
+jersey or commentary evidence. Later videos match against those references
+within the same team, even when kit cluster order swaps. A close but ambiguous
+match gives no identity evidence. Names still come from the roster.
 Batch state is checkpointed under `backend/uploads/batches/`. The server restores
 completed chunks from their checkpoint or saved SQL match and makes interrupted
 chunks retryable after a restart. Pending videos remain queued. Completed and excluded chunk sources are
@@ -1423,6 +1430,12 @@ completion, preserving event clip links and identifying their source video.
 The score uses the higher of the largest saved score and the total detected
 goals attributed to each team, since broadcast scores can already be cumulative.
 Overlapping source footage can still report the same play more than once.
+The existing `GET /api/matches` groups saved clip rows by their batch manifest
+and returns the first included video's match ID as the representative.
+`GET /api/matches/{match_id}` resolves any included video ID to the merged
+summary. This gives AI Predictions, Home, and Highlights one match per batch
+and also groups older saved batches with manifests. New player references
+are collected during analysis.
 
 ### 5.9 Written clip recap
 

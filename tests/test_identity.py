@@ -54,6 +54,42 @@ def player(team=1, confidence=0.9, role="player", bbox=(0, 0, 40, 120)):
 
 
 class PosteriorTests(unittest.TestCase):
+    def test_learns_verified_shirt_from_first_video_and_matches_same_team_later(self):
+        first = IdentityTracker({1: SQUAD}, {}, ColourEmbedder(), 25, collect_references=True)
+        frame = FRAME.copy()
+        frame[:, :40, 0] = 255
+        frame[:, 40:80, 1] = 255
+        players = {5: player(), 6: player(bbox=(40, 0, 80, 120))}
+        for number in (0, 13, 26):
+            first.observe(number, frame, players)
+        first.add_number_read(5, 7, 0.95)
+        first.add_number_read(6, 10, 0.55)  # an uncertain read cannot become a reference
+        profiles = first.reference_embeddings()
+        self.assertEqual(set(profiles[1]), {7})
+        later = IdentityTracker(
+            {1: SQUAD, 2: SQUAD}, {}, None, 25,
+            references={2: {7: np.asarray(profiles[1][7])}},
+        )
+        later.observe(0, FRAME, {4: player(1), 8: player(2), 9: player(2)})
+        for _ in range(3):
+            later.add_appearance(4, unit(0))
+            later.add_appearance(8, unit(0))
+            later.add_appearance(9, unit(1))
+        self.assertEqual(later.name_for(8)["jersey_number"], 7)
+        self.assertIsNone(later.name_for(4))
+        self.assertIsNone(later.name_for(9))
+
+    def test_ambiguous_appearance_and_conflicting_shirt_do_not_transfer_identity(self):
+        ids = IdentityTracker(
+            {1: SQUAD}, {}, None, 25, references={1: {7: unit(0), 10: unit(0)}},
+        )
+        ids.observe(0, FRAME, {1: player()})
+        for _ in range(3):
+            ids.add_appearance(1, unit(0))
+        self.assertIsNone(ids.name_for(1))
+        ids.add_number_read(1, 10, 0.95)
+        self.assertEqual(ids.name_for(1)["jersey_number"], 10)
+
     def test_one_reference_image_names_a_matching_track(self):
         ids = tracker(prototypes([7, 10], [0, 1]))
         ids.observe(0, FRAME, {5: player()})

@@ -166,6 +166,15 @@ same two teams to the new photos. The first completed video opens the match
 summary. The bottom bar shows which video is processing and how many are queued.
 The timeline updates as each video finishes. Retry or exclude a failed video
 to resume its queue.
+The batch appears as one match in **AI Predictions**. Open that match to see
+the merged score, event clips, and master reel. Previously analyzed batches
+also appear as one match when their batch manifests are available.
+
+New batches use the first completed video's player references throughout the
+match. A reference needs clear player views plus a reliable shirt read or
+commentary identification. Later videos compare players against those
+references within the same team. Players with uncertain matches can remain
+unnamed.
 
 The **Master reel** appears above the score. For a single video, it is available
 with the results. For multiple videos, it becomes available after the included

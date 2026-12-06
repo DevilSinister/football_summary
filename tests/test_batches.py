@@ -143,6 +143,7 @@ class BatchTests(TestCase):
 
         def saved(match_id, _db):
             return {
+                "match": {"matchId": match_id},
                 "teams": [{"teamId": i, "teamName": str(i)} for i in (1, 2)],
                 "play": [
                     {"playId": match_id * 10 + 1, "teamId": 1, "score": match_id},
@@ -157,7 +158,7 @@ class BatchTests(TestCase):
             }
 
         self.assertEqual(len(chunks), 3)
-        with patch.object(processing, "get_match_summary", side_effect=saved):
+        with patch.object(processing, "get_saved_match_summary", side_effect=saved):
             for index in range(3):
                 self.complete(self.current(batch_id, index), index + 1)
                 summary = self.client.get(url).json()
@@ -168,6 +169,54 @@ class BatchTests(TestCase):
                 self.assertEqual([row["playId"] for row in summary["occurBy"]], [11] * len(ids))
                 self.assertEqual(summary["play"][0]["score"], len(ids))
                 self.assertIsNone(summary["reelUrl"])
+
+    def test_match_list_and_numeric_summary_group_saved_batch_videos(self):
+        database = test_persist_match._fake_database
+        database.Base.metadata.create_all(database.engine)
+        self.addCleanup(database.Base.metadata.drop_all, database.engine)
+        batch_id, _ = self.upload("first.mp4", "second.mp4")
+        goal = {
+            "event": "goal", "frame": 100, "team_name": "Real Madrid",
+            "scorer": {"team_name": "Real Madrid", "jersey_number": 7},
+        }
+
+        def save(job_id, source):
+            job = test_persist_match.PersistMatchTests._job()
+            job.update(job_id=job_id, video_path=str(source))
+            return processing._persist_match(job, [goal], fps=25, final_score={1: 1, 2: 0})
+
+        ids = []
+        for index in range(2):
+            chunk = self.current(batch_id, index)
+            ids.append(save(chunk["job_id"], batches._folder(batch_id) / chunk["source"]))
+            self.complete(chunk, ids[-1])
+        single = save("standalone", "standalone.mp4")
+
+        with database.SessionLocal() as db:
+            results = processing.get_matches(db=db)
+            by_id = {row["matchId"]: row for row in results}
+            self.assertEqual(set(by_id), {ids[0], single})
+            self.assertEqual(by_id[ids[0]]["batchId"], batch_id)
+            self.assertEqual(by_id[ids[0]]["teams"][0]["score"], 2)
+            self.assertNotIn("batchId", by_id[single])
+            for match_id in ids:
+                summary = processing.get_match_summary(match_id, db)
+                self.assertEqual(summary["match"]["matchId"], ids[0])
+                self.assertEqual([event["videoIndex"] for event in summary["events"]], [1, 2])
+                self.assertEqual(summary["play"][0]["score"], 2)
+
+    def test_first_successful_video_checkpoints_reference_for_later_jobs(self):
+        batch_id, (first, _) = self.upload("first.mp4", "second.mp4")
+        references = {"everton": {7: [0.5, 0.5]}}
+        processing._set_job(
+            first["job_id"], status="completed", collected_player_reference=references,
+            result={"match_id": 1, "event_counts": {}, "score_sheet": [], "clips": []},
+        )
+        second = self.current(batch_id, 1)
+        job = processing._job_snapshot(second["job_id"])
+        self.assertFalse(job["collect_player_reference"])
+        self.assertEqual(job["player_reference"], references)
+        self.assertEqual(batches._load(batch_id)["player_reference"], {"everton": {"7": [0.5, 0.5]}})
 
     def test_interrupted_chunks_become_retryable_after_restart(self):
         batch_id, chunks = self.upload("first.mp4", "second.mp4", "third.mp4")

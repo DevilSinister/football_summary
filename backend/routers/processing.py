@@ -143,6 +143,8 @@ def _release_job_files(job_id: str) -> None:
 def _create_job(
     video_path: Path, user_id: int | None, *,
     observer: Callable[[dict], None] | None = None,
+    collect_player_reference: bool = False,
+    player_reference: dict | None = None,
 ) -> str:
     job_id = str(uuid4())
     with _jobs_lock:
@@ -153,6 +155,8 @@ def _create_job(
             "progress_percent": 10,
             "video_path": str(video_path),
             "observer": observer,
+            "collect_player_reference": collect_player_reference,
+            "player_reference": player_reference,
             "user_id": user_id,
             "team_a_name": None,
             "team_a_color": None,
@@ -555,6 +559,8 @@ def _process_job(job_id: str) -> None:
             _set_job(job_id, detections=detections, stage="Preparing highlights")
 
         clip_dir = CLIP_DIR / job_id
+        team_names = {1: job["team_a_name"], 2: job["team_b_name"]}
+        reference = job.get("player_reference") or {}
         arguments = SimpleNamespace(
             video=job["video_path"],
             output=str(OUTPUT_DIR / f"{job_id}.mp4"),
@@ -565,6 +571,15 @@ def _process_job(job_id: str) -> None:
             pipeline_config=config,
             spotting_bundle=model_cache.spotting(),
             reid_embedder=model_cache.reid(),
+            collect_player_reference=job.get("collect_player_reference", False),
+            player_reference={
+                team_id: {
+                    int(number): np.asarray(vector, dtype=np.float32)
+                    for number, vector in reference[name.casefold()].items()
+                }
+                for team_id, name in team_names.items()
+                if name.casefold() in reference
+            },
             whisper_model_instance=model_cache.whisper(),
             squads={1: _db_squad(job["team_a_name"]), 2: _db_squad(job["team_b_name"])},
             confirmed_team_centers=True,
@@ -609,7 +624,6 @@ def _process_job(job_id: str) -> None:
 
         # Keyed by team id, not by the typed name. Matching on the name string
         # meant any event without a confident team silently left the sheet 0-0.
-        team_names = {1: job["team_a_name"], 2: job["team_b_name"]}
         player_results = []
         for event in events:
             if str(event.get("event", "")).lower() != "goal":
@@ -674,6 +688,10 @@ def _process_job(job_id: str) -> None:
             stage="Analysis complete",
             progress_percent=100,
             result=result,
+            collected_player_reference={
+                team_names[team_id].casefold(): players
+                for team_id, players in pipeline_result.get("player_reference", {}).items()
+            },
         )
     except Exception as exc:
         _set_job(
@@ -878,27 +896,68 @@ def job_result(job_id: str):
 
 @router.get("/api/matches")
 def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
+    from . import batches
+
     statement = select(Match).options(
         selectinload(Match.plays).selectinload(Play.team)
     ).order_by(Match.match_date.desc())
     if user_id is not None:
         statement = statement.where(Match.user_id == user_id)
-    matches = db.scalars(statement).all()
-    return [
-        {
+    groups = {}
+    manifests = {}
+    for match in db.scalars(statement):
+        link = batches.match_batch(match, manifests)
+        key, index = (link[0]["batch_id"], link[1]) if link else (match.match_id, 0)
+        groups.setdefault(key, []).append((index, match))
+
+    # Count each goal once using its primary occurrence. Compare with the
+    # largest saved score, which can already include earlier broadcast goals.
+    grouped_ids = [
+        part.match_id for group in groups.values() if len(group) > 1 for _, part in group
+    ]
+    goals = {}
+    if grouped_ids:
+        primary_occurrence = (
+            select(func.min(Occurrence.occurrence_id))
+            .where(Occurrence.event_id == Event.event_id)
+            .correlate(Event)
+            .scalar_subquery()
+        )
+        rows = db.execute(
+            select(Event.match_id, Play.team_id, func.count())
+            .join(Occurrence, Occurrence.occurrence_id == primary_occurrence)
+            .join(Play, Play.play_id == Occurrence.play_id)
+            .where(Event.match_id.in_(grouped_ids), Event.event_type == "goal")
+            .group_by(Event.match_id, Play.team_id)
+        )
+        goals = {(match_id, team_id): count for match_id, team_id, count in rows}
+
+    results = []
+    for key, group in groups.items():
+        group.sort(key=lambda pair: pair[0])
+        match = group[0][1]
+        scores, totals, teams = {}, {}, {}
+        for _, part in group:
+            for play in sorted(part.plays, key=lambda play: play.play_id):
+                if play.team is None:
+                    continue
+                team_id = play.team_id
+                teams[team_id] = play.team.team_name
+                scores[team_id] = max(scores.get(team_id, 0), play.score or 0)
+                totals[team_id] = totals.get(team_id, 0) + goals.get((part.match_id, team_id), 0)
+        results.append({
             "matchId": match.match_id,
             "matchDate": match.match_date,
             "location": match.location,
             "userId": match.user_id,
             "status": match.status,
+            **({"batchId": key} if isinstance(key, str) else {}),
             "teams": [
-                {"teamId": play.team_id, "teamName": play.team.team_name, "score": play.score}
-                for play in sorted(match.plays, key=lambda play: play.play_id)
-                if play.team is not None
+                {"teamId": team_id, "teamName": name, "score": max(scores[team_id], totals[team_id])}
+                for team_id, name in teams.items()
             ],
-        }
-        for match in matches
-    ]
+        })
+    return sorted(results, key=lambda row: (row["matchDate"], row["matchId"]), reverse=True)
 
 
 def _detected(occurrence_by_event: dict, event: Event, field: str):
@@ -919,6 +978,21 @@ def write_match_summary(match_id: int):
 
 @router.get("/api/matches/{match_id}")
 def get_match_summary(match_id: int, db: Session = Depends(get_db)):
+    from . import batches
+
+    match = db.get(Match, match_id)
+    if match is None:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    link = batches.match_batch(match, {})
+    if link is not None and any(
+        not chunk["excluded"] and chunk["status"] == "completed" and chunk["match_id"] is not None
+        for chunk in link[0]["chunks"]
+    ):
+        return batches.merged_summary(link[0], db)
+    return get_saved_match_summary(match_id, db)
+
+
+def get_saved_match_summary(match_id: int, db: Session):
     match = db.get(Match, match_id)
     if match is None:
         raise HTTPException(status_code=404, detail="Match not found.")

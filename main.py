@@ -577,9 +577,9 @@ def _transcribe_commentary(args, config, team_squads):
 def _build_identity_tracker(args, team_names, fps, squads=None):
     """Per-track name probabilities from commentary, shirt reads, reference images and the roster.
 
-    None when neither team has a roster or any enrolled player. Appearance is
-    used only for teams with reference images and when the re-ID weights load;
-    otherwise commentary mentions, shirt-number reads and the roster drive it.
+    Appearance uses enrolled images or verified references from the same match
+    when the re-ID weights load. A batch's first video can collect references
+    even when neither team has enrolled images.
     """
     if getattr(args, "no_reid", False):
         return None
@@ -588,7 +588,9 @@ def _build_identity_tracker(args, team_names, fps, squads=None):
     gallery = PlayerGallery(getattr(args, "player_gallery_dir", None) or GALLERY_DIR)
     enrolled = {team_id: gallery.members(name) for team_id, name in team_names.items()}
     squads = squads or {team_id: squad_for(name) for team_id, name in team_names.items()}
-    if not any(enrolled.values()) and not any(squads.values()):
+    collect_references = getattr(args, "collect_player_reference", False)
+    references = getattr(args, "player_reference", None) or {}
+    if not any(enrolled.values()) and not any(squads.values()) and not references:
         return None
     embedder = getattr(args, "reid_embedder", None)
     if embedder is None and any(enrolled.values()) and os.path.isfile(DEFAULT_REID_WEIGHTS):
@@ -605,7 +607,10 @@ def _build_identity_tracker(args, team_names, fps, squads=None):
         + ", ".join(f"{team_names[t]} {len(enrolled[t])} enrolled / {len(squads[t])} in roster" for t in team_names)
         + f"; appearance {'on' if any(galleries.values()) else 'off'}"
     )
-    return IdentityTracker(squads, galleries, embedder, fps)
+    return IdentityTracker(
+        squads, galleries, embedder, fps,
+        collect_references=collect_references, references=references,
+    )
 
 
 def _apply_identity(identity_tracker, actors):
@@ -629,6 +634,25 @@ def _apply_identity(identity_tracker, actors):
         actor["name_confidence"] = named["probability"]
         # The combined per-track belief: commentary, shirt reads, appearance.
         actor["identity_source"] = "identity"
+
+
+def _read_reference_shirts(identity_tracker, scorer_identifier, budget):
+    if identity_tracker.embedder is None or budget <= 0:
+        return
+    tracks = identity_tracker.reference_track_teams()
+    candidates = [
+        state for track_id, state in scorer_identifier.identity_store.players.items()
+        if state.team_id == tracks.get(track_id) and state.recent_crops
+    ]
+    candidates.sort(key=lambda state: (
+        state.recent_crops[0].quality + 0.25 * state.recent_crops[0].rear_facing_score
+    ), reverse=True)
+    reader = scorer_identifier.jersey_reader
+    reader.max_ocr_calls += budget
+    for state in candidates:
+        read = scorer_identifier.identify_track(state.track_id)
+        if read["jersey_number"] is not None:
+            identity_tracker.add_number_read(state.track_id, read["jersey_number"], read["jersey_confidence"])
 
 
 def _record_ball_possession(scorer_identifier, players, frame_number):
@@ -1566,6 +1590,14 @@ def process_video(args, progress_cb=None):
     if replays:
         print(f"Goals: {replays} replay(s) of an earlier goal dropped")
     _name_keepers(pending_events, team_squads, team_names)
+    if (
+        identity_tracker is not None
+        and identity_tracker.collect_references
+        and not getattr(args, "no_ocr", False)
+        and (config.name_goal_scorer or config.name_foul_players or config.name_pass_players or config.name_assister)
+    ):
+        with metrics.timer("scorer_ocr"):
+            _read_reference_shirts(identity_tracker, scorer_identifier, config.jersey_ocr_calls)
     apply_name_switches(pending_events, config)
     for event in pending_events:
         event["description"] = describe_event(event)
@@ -1636,6 +1668,8 @@ def process_video(args, progress_cb=None):
             ],
         },
     }
+    if getattr(args, "collect_player_reference", False) and identity_tracker is not None:
+        result["player_reference"] = identity_tracker.reference_embeddings()
     return result if getattr(args, "return_pipeline_result", False) else pending_events
 
 

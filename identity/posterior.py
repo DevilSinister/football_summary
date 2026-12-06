@@ -53,6 +53,9 @@ LINK_MAX_GAP_SECONDS = 120.0
 NAME_MIN_PROBABILITY = 0.7     # below this no name is attached
 GOALKEEPER_PRIOR = math.log(4.0)
 TEAM_MIN_CONFIDENCE = 0.5
+REFERENCE_MIN_OBSERVATIONS = 3
+REFERENCE_MIN_PROBABILITY = 0.9
+REFERENCE_SINGLE_SIMILARITY = 0.94
 
 
 @dataclass
@@ -76,6 +79,7 @@ class _Track:
     role: str = "player"
     role_applied: bool = False
     named_by_commentary: int = 0
+    reference_numbers: set[int] = field(default_factory=set)
     positions: List[Tuple[int, float, float, Optional[float], Optional[float]]] = field(default_factory=list)
 
     def mean_embedding(self) -> Optional[np.ndarray]:
@@ -96,15 +100,20 @@ class IdentityTracker:
         embedder,
         fps: float,
         observe_every_seconds: float = 0.5,
+        *,
+        collect_references: bool = False,
+        references: Optional[Dict[int, Dict[int, np.ndarray]]] = None,
     ) -> None:
         """``squads``: team id -> [{jersey_no, name, position}] (roster).
         ``galleries``: team id -> TeamPrototypes (enrolled images) or None."""
         self.fps = max(float(fps), 1.0)
         self.embedder = embedder
+        self.collect_references = collect_references
+        self.references = references or {}
         self.galleries = {team: g for team, g in galleries.items() if g is not None}
         self.observe_every = observe_every_seconds * self.fps
         self.candidates: Dict[int, List[_Candidate]] = {}
-        for team_id in set(squads) | set(self.galleries):
+        for team_id in set(squads) | set(self.galleries) | set(self.references):
             by_number: Dict[int, _Candidate] = {}
             for player in squads.get(team_id) or []:
                 if player.get("jersey_no") is not None:
@@ -117,6 +126,8 @@ class IdentityTracker:
                     by_number[number] = _Candidate(
                         number, name or (known.name if known else None), known.position if known else None
                     )
+            for number in self.references.get(team_id, {}):
+                by_number.setdefault(number, _Candidate(number, None, None))
             self.candidates[team_id] = [by_number[n] for n in sorted(by_number)]
         self.tracks: Dict[int, _Track] = {}
         self.ended: List[_Track] = []
@@ -181,7 +192,9 @@ class IdentityTracker:
                 None if metres is None else round(float(metres[0]), 2),
                 None if metres is None else round(float(metres[1]), 2),
             ))
-            if track.team_id not in self.galleries or self.embedder is None:
+            if self.embedder is None or not (
+                self.collect_references or track.team_id in self.galleries or track.team_id in self.references
+            ):
                 continue
             crop = body_crop(frame, player["bbox"])
             if crop is not None:
@@ -211,6 +224,8 @@ class IdentityTracker:
         candidates = self.candidates[track.team_id]
         size = len(candidates) + 1
         c = float(np.clip(confidence, 0.05, 0.95))
+        if c >= 0.8:
+            track.reference_numbers.add(int(jersey_no))
         likelihood = np.full(size, (1.0 - c) / size)
         matches = [i for i, cand in enumerate(candidates) if cand.jersey_no == int(jersey_no)]
         for i in matches or [size - 1]:  # a number nobody in the squad wears: someone unknown
@@ -230,6 +245,8 @@ class IdentityTracker:
         candidates = self.candidates[track.team_id]
         size = len(candidates) + 1
         c = float(np.clip(strength, 0.05, 0.95))
+        if c >= 0.9:
+            track.reference_numbers.add(int(jersey_no))
         likelihood = np.full(size, (1.0 - c) / size)
         for i, cand in enumerate(candidates):
             if cand.jersey_no == int(jersey_no):
@@ -294,7 +311,7 @@ class IdentityTracker:
                 by_team.setdefault(track.team_id, []).append(track)
         for team_id, tracks in by_team.items():
             named = len(self.candidates[team_id])
-            probs = np.stack([t.probabilities() for t in tracks])
+            probs = np.stack([self._probabilities_with_reference(t) for t in tracks])
             # Columns: each named candidate once, then one "unknown" per track.
             cost = np.hstack([
                 -np.log(np.maximum(probs[:, :named], 1e-9)),
@@ -307,6 +324,62 @@ class IdentityTracker:
                 else:
                     answer[tracks[row].track_id] = (UNKNOWN, float(probs[row, -1]))
         return answer
+
+    def _probabilities_with_reference(self, track: _Track) -> np.ndarray:
+        probabilities = track.probabilities()
+        references = self.references.get(track.team_id)
+        if not references or track.observations < REFERENCE_MIN_OBSERVATIONS:
+            return probabilities
+        mean = track.mean_embedding()
+        scores = sorted(
+            ((float(vector @ mean), number) for number, vector in references.items()),
+            reverse=True,
+        )
+        similarity, number = scores[0]
+        if len(scores) == 1:
+            if similarity < REFERENCE_SINGLE_SIMILARITY:
+                return probabilities
+        elif similarity < LINK_SIMILARITY or similarity - scores[1][0] < LINK_MARGIN:
+            return probabilities
+        if track.reference_numbers and number not in track.reference_numbers:
+            return probabilities
+        candidates = self.candidates[track.team_id]
+        index = next(i for i, candidate in enumerate(candidates) if candidate.jersey_no == number)
+        # Apply the match once, rather than treating every frame as independent.
+        likelihood = np.full(len(probabilities), 0.25 / len(probabilities))
+        likelihood[index] += 0.75
+        weighted = probabilities * likelihood
+        return weighted / weighted.sum()
+
+    def reference_embeddings(self) -> Dict[int, Dict[int, list]]:
+        """Export one well-observed track per team and independently identified shirt."""
+        best: Dict[Tuple[int, int], _Track] = {}
+        for track in [*self.ended, *self.tracks.values()]:
+            if track.observations < REFERENCE_MIN_OBSERVATIONS:
+                continue
+            probabilities = track.probabilities()
+            index = int(np.argmax(probabilities))
+            candidates = self.candidates[track.team_id]
+            if index == len(candidates) or probabilities[index] < REFERENCE_MIN_PROBABILITY:
+                continue
+            number = candidates[index].jersey_no
+            if number not in track.reference_numbers:
+                continue
+            key = (track.team_id, number)
+            if key not in best or track.observations > best[key].observations:
+                best[key] = track
+        result: Dict[int, Dict[int, list]] = {}
+        for (team, number), track in best.items():
+            result.setdefault(team, {})[number] = track.mean_embedding().tolist()
+        return result
+
+    def reference_track_teams(self) -> Dict[int, int]:
+        """Tracks with enough appearance samples to pair with a shirt read."""
+        return {
+            track.track_id: track.team_id
+            for track in [*self.ended, *self.tracks.values()]
+            if track.observations >= REFERENCE_MIN_OBSERVATIONS
+        }
 
     def name_for(self, track_id: int, concurrent: Iterable[int] = ()) -> Optional[dict]:
         """Name for a track when it is probable enough, else None."""
