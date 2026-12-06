@@ -1448,6 +1448,10 @@ stages are rendered. Kit-photo confirmation and polling/navigation remain intact
 
 `GET /api/matches` now includes `teams: [{teamId, teamName, score}]`, ordered by
 saved play ID. The query eager-loads plays and teams to avoid one query per match.
+For compatibility with older servers, the Flutter client fetches individual
+match summaries when list entries do not include both teams, joining scores by
+team ID. If no saved team information is available, it displays an unavailable
+label instead of inventing names or scores.
 Flutter `MatchScoreHeader` shares the crest/name/score layout across history,
 home, highlights and results; absent list scores display dashes. Crest aliases
 use the same normalized names as team search, referencing PNGs from the pinned

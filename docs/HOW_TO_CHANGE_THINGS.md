@@ -205,6 +205,8 @@ and results use this shared header. `GET /api/matches` includes the saved teams
 and scores so the lists do not need to show match numbers. Crest mappings live in
 `lib/models/team_crests.dart`; unknown teams and unavailable images use a shield
 with initials. Club images need an internet connection.
+With older servers that omit teams from the match list, the app fetches each
+saved match summary for its team names and scores.
 
 ## 4. Everyday commands
 
