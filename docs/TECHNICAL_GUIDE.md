@@ -1390,6 +1390,12 @@ A multipart `POST /api/batches` accepts 2–20 parts named `videos` and an optio
 endpoint. The response contains a `batch_id`. The `batch_uploads` feature switch
 controls creation. Existing batches remain accessible.
 
+On Android the Flutter upload screen uses `image_picker.pickMultiVideo` so
+video contents are copied in chunks to temporary files. The app receives paths
+and streams their multipart bodies to FastAPI. The Android `file_selector`
+implementation reads the full selection into memory, which can close the app
+before the upload starts.
+
 | Route | Result |
 | --- | --- |
 | `GET /api/batches/{batch_id}` | Batch and chunk progress, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |

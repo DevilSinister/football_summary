@@ -160,6 +160,9 @@ a name in the database.
 
 On the Flutter upload screen, choose **Select multiple videos** to add 2–20 files
 from the same match. Put the clips in processing order before uploading.
+On Android, install the latest APK if the app closes while choosing several
+videos. The updated picker copies videos to temporary storage in small chunks
+and can restore a selection if Android recreates the app.
 Confirm the two teams from the first video's kit photos. Later videos reuse those
 teams automatically when the kits match. If a kit match is unclear, assign the
 same two teams to the new photos. The first completed video opens the match
