@@ -29,6 +29,12 @@
 #  and the server log says so.
 # ===========================================================================
 
+batch_uploads:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Analyses multiple videos of the same match and combines their highlights.
+  accuracy: Confirmed broadcast clocks are ordered first. Other chunks keep their upload order.
+
 # ---- Goals ----------------------------------------------------------------
 
 detect_goals:

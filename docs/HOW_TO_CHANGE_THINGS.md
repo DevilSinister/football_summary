@@ -156,6 +156,25 @@ a name in the database.
 
 ---
 
+### Multi-video analysis
+
+On the Flutter upload screen, choose **Select multiple videos** to add 2–20 files
+from the same match. Put the clips in fallback playback order before uploading.
+Confirm the two teams from the kit photos on each clip. Completed clips can be
+opened while other clips are still processing. Retry or exclude a failed clip
+from the batch screen. The combined highlight becomes available when all included
+clips finish. **Open last video batch** on the upload screen reopens the most
+recent batch for this account and server on the device.
+
+Use `batch_uploads` in `features.yaml` to control new batch uploads. Broadcast
+clock ordering uses `read_scoreboard`. Clips with a confirmed clock play first.
+Untimed clips keep their upload order. `highlight_clips` controls whether the
+existing pipeline exports the clips needed for the combined reel.
+
+Change batch endpoints and retry behavior in `backend/routers/batches.py`, clock
+reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow in
+`lib/screens/ai_video_upload.dart` and `lib/screens/batch_analysis_screen.dart`.
+
 ## 4. Everyday commands
 
 Open **PowerShell**, then copy and paste one line at a time.

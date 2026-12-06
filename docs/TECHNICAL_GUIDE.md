@@ -1383,6 +1383,35 @@ stored by `identity.PlayerGallery` in `data/player_gallery/<normalised team>/<sh
 
 ---
 
+### 5.8 Multi-video batches
+
+A multipart `POST /api/batches` accepts 2–20 parts named `videos` and an optional
+`user_id`. Each file has the same format and 2 GB limit as the single-file
+endpoint. The response contains a `batch_id`. The `batch_uploads` feature switch
+controls creation. Existing batches remain accessible.
+
+| Route | Result |
+| --- | --- |
+| `GET /api/batches/{batch_id}` | Batch and chunk progress, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the same two roster teams for each chunk, in the order shown by its kit photos |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/retry` | Retry a failed chunk from its saved upload |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/exclude` | Exclude a failed chunk while keeping at least one included chunk |
+| `POST /api/batches/{batch_id}/retry-highlight` | Retry failed reel assembly after all included chunks complete |
+| `GET /api/batches/{batch_id}/highlight` | Combined MP4 when a reel was produced |
+
+Each chunk uses the existing serial job queue, pipeline, and saved match summary.
+Batch state is checkpointed under `backend/uploads/batches/`. The server restores
+completed chunks from their checkpoint or saved SQL match and makes interrupted
+chunks retryable after a restart. Completed and excluded chunk sources are
+removed. Unfinished and failed sources stay available for retry. Keep the batch
+directory to retain the combined reels and their manifests.
+
+When scoreboard reading is on, two consistent advancing OCR readings confirm a
+broadcast clock. Readable clips are ordered by period and time, followed by
+untimed clips in upload order. FFmpeg and FFprobe normalize and join the chunk
+highlights, including mixed resolutions and clips without audio. The result is
+a highlight reel. Match scores and event timelines remain per chunk.
+
 ## 6. Database
 
 ### 6.1 Connection
