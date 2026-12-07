@@ -5,11 +5,14 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
+from backend.batch_media import combine_highlights
 from highlights import clips_from_events, event_window, export_highlights, plan_clips
+from highlights import encoder
 from highlights.encoder import SourceInfo, ffmpeg_binary, ffprobe_binary, target_bitrate
 from scene.cuts import SceneBoundary
 
@@ -136,7 +139,7 @@ class BitrateTests(unittest.TestCase):
 def _probe(path):
     output = subprocess.run(
         [ffprobe_binary(), "-v", "error", "-show_entries",
-         "stream=codec_type,codec_name:format=duration", "-of", "json", str(path)],
+         "stream=codec_type,codec_name,nb_frames:format=duration", "-of", "json", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout
     return json.loads(output)
@@ -174,6 +177,68 @@ def _frame(path, index):
     "needs ffmpeg/ffprobe on PATH and the 480p reference clip",
 )
 class FfmpegExportTests(unittest.TestCase):
+    def test_later_goal_retries_an_audio_only_export_and_remains_in_combined_video(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = [{"event": "goal", "frame": 100}]
+            second = [{"event": "goal", "frame": 300}]
+            export_highlights(str(AUDIO_SOURCE), first, FPS, str(root / "first"), "/clips/first")
+            first_attempts = []
+
+            def cut(command, timeout):
+                if command.index("-ss") < command.index("-i"):
+                    first_attempts.append(command[-1])
+                    # Reproduce a command that succeeds without writing a video stream.
+                    subprocess.run(
+                        [ffmpeg_binary(), "-v", "error", "-i", str(AUDIO_SOURCE),
+                         "-vn", "-t", "1", "-c:a", "aac", command[-1]],
+                        capture_output=True, check=True, timeout=120,
+                    )
+                    return None
+                return run_ffmpeg(command, timeout)
+
+            run_ffmpeg = encoder._run
+            with patch.object(encoder, "_run", side_effect=cut):
+                export_highlights(str(AUDIO_SOURCE), second, FPS, str(root / "second"), "/clips/second")
+
+            self.assertEqual(first[0]["clip_url"], "/clips/first/goal-01.mp4")
+            self.assertEqual(second[0]["clip_url"], "/clips/second/goal-01.mp4")
+            self.assertEqual(first_attempts, [second[0]["clip_path"]])
+
+            reel = root / "combined.mp4"
+            paths = [Path(first[0]["clip_path"]), Path(second[0]["clip_path"])]
+            combine_highlights(paths, reel)
+
+            def video_frames(path):
+                return next(int(stream["nb_frames"]) for stream in _probe(path)["streams"]
+                            if stream["codec_type"] == "video")
+
+            # Frame-rate normalization can repeat the last frame at a clip boundary.
+            self.assertAlmostEqual(video_frames(reel), sum(video_frames(clip) for clip in paths), delta=4)
+
+            def last_frame(path):
+                capture = cv2.VideoCapture(str(path))
+                frame = None
+                try:
+                    while (result := capture.read())[0]:
+                        frame = result[1]
+                finally:
+                    capture.release()
+                self.assertIsNotNone(frame)
+                return cv2.resize(frame, (160, 90)).astype(np.float32)
+
+            self.assertLess(np.abs(last_frame(reel) - last_frame(paths[1])).mean(), 10.0)
+
+    def test_opencv_fallback_preserves_the_event_clip_when_ffmpeg_cannot_cut(self):
+        events = [{"event": "goal", "frame": 100}]
+        with tempfile.TemporaryDirectory() as folder, patch("highlights.export.cut_clip", return_value=False):
+            summary = export_highlights(str(AUDIO_SOURCE), events, FPS, folder, "/clips/fallback")
+            self.assertEqual(events[0]["clip_url"], "/clips/fallback/goal-01.mp4")
+            self.assertEqual(summary["encoder"], "opencv")
+            self.assertFalse(summary["clips"][0]["has_audio"])
+            self.assertEqual([stream["codec_type"] for stream in _probe(events[0]["clip_path"])["streams"]],
+                             ["video"])
+
     def test_clips_keep_audio_start_on_the_cut_and_join_into_a_reel(self):
         events = [{"event": "shot", "frame": 30}, {"event": "foul", "frame": 360}]
         with tempfile.TemporaryDirectory() as folder:

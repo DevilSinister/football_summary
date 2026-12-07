@@ -109,10 +109,10 @@ def cut_clip(
     if not ffmpeg:
         return False
     rate = target_bitrate(info)
-    command = [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        # -ss before -i seeks fast; with a re-encode it is still frame-accurate.
-        "-ss", f"{max(0.0, start_seconds):.3f}", "-i", source,
+    prefix = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    seek = ["-ss", f"{max(0.0, start_seconds):.3f}"]
+    input_file = ["-i", source]
+    output_options = [
         "-t", f"{duration_seconds:.3f}",
         "-map", "0:v:0",
         "-c:v", "libx264", "-preset", PRESET, "-crf", str(CRF),
@@ -120,16 +120,20 @@ def cut_clip(
         "-pix_fmt", "yuv420p", "-profile:v", "high",
     ]
     if info.has_audio:
-        command += ["-map", "0:a:0", "-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ac", "2"]
+        output_options += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ac", "2"]
     else:
-        command += ["-an"]
-    command += ["-movflags", "+faststart", destination]
-    error = _run(command, timeout=max(120.0, duration_seconds * 20.0))
-    if error is None and os.path.isfile(destination) and os.path.getsize(destination) > 0:
-        return True
-    print(f"ffmpeg could not cut {os.path.basename(destination)}: {error}")
-    if os.path.exists(destination):
-        os.remove(destination)
+        output_options += ["-an"]
+    output_options += ["-movflags", "+faststart", destination]
+    timeout = max(120.0, duration_seconds * 20.0)
+    # If fast seeking misses the video, decode from the beginning and trim
+    # at the output. An audio-only MP4 is not a successful highlight.
+    for input_options in (seek + input_file, input_file + seek):
+        error = _run(prefix + input_options + output_options, timeout=timeout)
+        if error is None and probe(destination) is not None:
+            return True
+        print(f"ffmpeg could not cut {os.path.basename(destination)}: {error or 'no video stream'}")
+        if os.path.exists(destination):
+            os.remove(destination)
     return False
 
 

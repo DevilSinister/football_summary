@@ -1620,6 +1620,11 @@ def process_video(args, progress_cb=None):
                 total_frames=total_frames,
                 reel=not getattr(args, "no_highlight_reel", False),
             )
+        if getattr(args, "require_highlight_clips", False) and any(
+            event["event"] in CLIP_EVENT_TYPES and not event.get("clip_path")
+            for event in pending_events
+        ):
+            raise RuntimeError("A detected highlight could not be exported. Retry this video.")
     else:
         # features.yaml highlight_clips: no - events are stored without clips.
         highlights = {"clips": [], "reel": None, "encoder": None}

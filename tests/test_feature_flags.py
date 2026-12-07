@@ -24,7 +24,10 @@ class LoadFeaturesTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual({item["key"] for item in details}, set(DEFAULTS))
         flags = load_features(FEATURES_FILE, log=False)
-        self.assertEqual(visible_event_types(flags), ["goal", "foul"])
+        self.assertEqual(visible_event_types(flags), ["goal", "foul", "penalty"])
+        for key in ("batch_confirm_teams_once", "batch_queue_modal"):
+            self.assertFalse(DEFAULTS[key])
+            self.assertFalse(flags[key])
 
     def test_yes_and_no_switch_features(self):
         path = _write("detect_passes:\n  enabled: yes\ndetect_fouls:\n  enabled: no\n")
@@ -87,7 +90,10 @@ def _pass():
 class NameSwitchTests(unittest.TestCase):
     def test_everything_on_keeps_names(self):
         events = [_goal(), _pass()]
-        apply_name_switches(events, PipelineConfig.short_clip(features=dict(DEFAULTS, detect_passes=True, passer_name=True)))
+        config = PipelineConfig.short_clip(
+            features=dict(DEFAULTS, assister_name=True, detect_passes=True, passer_name=True)
+        )
+        apply_name_switches(events, config)
         self.assertEqual(events[0]["scorer"]["player_name"], "Vinicius Junior")
         self.assertEqual(len(events[0]["actors"]), 2)
         self.assertIn("Modric", describe_event(events[1]))

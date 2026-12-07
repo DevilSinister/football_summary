@@ -163,14 +163,23 @@ from the same match. Put the clips in processing order before uploading.
 On Android, install the latest APK if the app closes while choosing several
 videos. The updated picker copies videos to temporary storage in small chunks
 and can restore a selection if Android recreates the app.
-Confirm the two teams from the first video's kit photos. Later videos reuse those
-teams automatically when the kits match. If a kit match is unclear, assign the
-same two teams to the new photos. The first completed video opens the match
-summary. The bottom bar shows which video is processing and how many are queued.
-The timeline updates as each video finishes. Retry or exclude a failed video
-to resume its queue.
+Check the first video's kit photos to confirm the two teams. Later videos
+reuse those assignments when the kits match and ask for review when the match
+is unclear. The first completed video opens the match summary, and the
+timeline updates as each video finishes. Retry or exclude a failed video to
+resume its queue.
+
+Both of these switches in `features.yaml` default to `enabled: no`.
+
+- `batch_confirm_teams_once` samples the next video if the first lacks kit
+  evidence. Confirm the teams once and reuse the same kit references for every
+  clip. A switch change applies to newly uploaded batches.
+- `batch_queue_modal` lets you tap the bottom processing bar to see live
+  progress, which video is up next, and how many are queued. Reopen the batch
+  screen after changing this switch.
+
 The batch appears as one match in **AI Predictions**. Open that match to see
-the merged score, event clips, and master reel. Previously analyzed batches
+the merged score, event clips, and Complete Highlights. Previously analyzed batches
 also appear as one match when their batch manifests are available.
 
 New batches use the first completed video's player references throughout the
@@ -179,15 +188,17 @@ commentary identification. Later videos compare players against those
 references within the same team. Players with uncertain matches can remain
 unnamed.
 
-The **Master reel** appears above the score. For a single video, it is available
+**Complete Highlights** appears above the score. For a single video, it is available
 with the results. For multiple videos, it becomes available after the included
-videos finish and the server builds the reel. **Open last video batch** on the
+videos finish and the server joins their clips. **Open last video batch** on the
 upload screen reopens the most recent batch for this account and server.
 
 Use `batch_uploads` in `features.yaml` to control new batch uploads. Broadcast
 clock ordering uses `read_scoreboard`. Clips with a confirmed clock play first.
-Untimed clips keep their upload order. `highlight_clips` controls whether the
-existing pipeline exports the clips needed for the combined reel.
+Untimed clips keep their upload order. `highlight_clips` controls video export.
+Complete Highlights uses the actual event clips from every included video.
+If the server cannot export a highlight for a recorded event that normally
+gets video, the batch keeps the source available so you can retry that video.
 
 Change batch endpoints and retry behavior in `backend/routers/batches.py`, clock
 reading and reel assembly in `backend/batch_media.py`, and the Flutter workflow

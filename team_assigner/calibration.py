@@ -226,6 +226,7 @@ def rank_team_samples(
     min_per_cluster: int = 1,
     min_separation: float = 0.0,
     per_team: int = 6,
+    preferred_samples: Sequence[TeamSample] = (),
 ) -> tuple[list[list[int]], list[list]]:
     """Cluster kit colours into two teams and rank up to ``per_team`` images each.
 
@@ -235,6 +236,7 @@ def rank_team_samples(
     two overlapping players - so that both images can show different teams.
     Alternatives come from different frames first, for varied evidence.
     """
+    preferred = {id(sample) for sample in preferred_samples}
     normalized = [_as_sample(item) for item in samples]
     if len(normalized) < max(2, min_samples):
         raise ValueError(
@@ -286,9 +288,13 @@ def rank_team_samples(
         # 22x52 px crop used to win.
         cutoff = float(np.percentile(list(distances.values()), 70))
         pool = [index for index in candidates if distances[index] <= cutoff] or candidates
+        # Keep evidence from the first clip when it provides enough samples
+        # for this kit. The pooled cluster can supply a kit missing there.
+        prefer_first = sum(id(normalized[i]) in preferred for i in candidates) >= min_per_cluster
         ordered = sorted(
             pool,
             key=lambda index: (
+                prefer_first and id(normalized[index]) not in preferred,
                 -normalized[index].presentation_score,
                 distances[index],
             ),

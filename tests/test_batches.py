@@ -3,7 +3,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import call, patch
+
+import numpy as np
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -77,6 +79,28 @@ class BatchTests(TestCase):
         self.assertFalse(any(path.suffix in {".mp4", ".mov"} and path.name != "highlight.mp4"
                              for path in batches._folder(batch_id).iterdir()))
 
+    def test_complete_highlights_uses_event_files_from_both_jobs_even_with_a_chunk_reel(self):
+        batch_id, (first, _) = self.upload("first.mp4", "second.mp4")
+        self.complete(first, 1)
+        second = self.current(batch_id, 1)
+        with patch.object(processing, "_reel", return_value={"url": "/old/reel.mp4"}):
+            processing._set_job(second["job_id"], status="completed", result={
+                "match_id": 2, "score_sheet": [], "event_counts": {"goal": 1, "foul": 1},
+                "clips": [
+                    {"url": "/api/processing/clips/second/goal-01.mp4"},
+                    {"url": "/api/processing/clips/second/foul-02.mp4"},
+                    {"url": "/api/processing/clips/second/foul-02.mp4"},
+                ],
+            })
+
+        with patch.object(batches, "combine_highlights") as combine:
+            batches._assemble(batch_id)
+        combine.assert_called_once_with([
+            processing.CLIP_DIR / first["job_id"] / "goal-01.mp4",
+            processing.CLIP_DIR / second["job_id"] / "goal-01.mp4",
+            processing.CLIP_DIR / second["job_id"] / "foul-02.mp4",
+        ], batches._folder(batch_id) / "highlight.mp4")
+
     def test_failed_chunk_retains_source_and_retry_or_exclude_unblocks_batch(self):
         batch_id, (first, second) = self.upload("first.mp4", "second.mp4")
         path = f"/api/batches/{batch_id}/chunks/{second['chunk_id']}"
@@ -92,49 +116,113 @@ class BatchTests(TestCase):
         self.assertEqual(self.client.post(f"{path}/exclude").status_code, 200)
         self.assertEqual(batches._load(batch_id)["status"], "assembling")
 
-    def test_confirmed_teams_are_reused_when_kit_order_swaps(self):
-        batch_id, chunks = self.upload("first.mp4", "second.mp4")
-        first = chunks[0]
-        processing._set_job(
-            first["job_id"], status="awaiting_team_confirmation",
-            detected_team_colors=[[0, 0, 0], [255, 255, 255]],
-        )
-        path = f"/api/batches/{batch_id}/chunks/{first['chunk_id']}/teams"
-        with patch.object(processing, "_confirmed_team_names", return_value=("Chelsea", "Everton")):
-            self.assertEqual(self.client.post(path, json={"team_1_id": 1, "team_2_id": 2}).status_code, 202)
-        self.assertIsNone(self.current(batch_id, 1)["job_id"])
-        self.complete(first, 1)
-        second = self.current(batch_id, 1)
-        processing._set_job(
-            second["job_id"], status="awaiting_team_confirmation",
-            detected_team_colors=[[250, 250, 250], [5, 5, 5]],
-        )
-        job = processing._job_snapshot(second["job_id"])
-        self.assertEqual((job["team_a_name"], job["team_b_name"]), ("Everton", "Chelsea"))
-        self.queue.assert_called_with(processing._process_job, second["job_id"])
+    def test_first_clip_with_both_kits_is_the_only_one_sampled(self):
+        self.check_single_confirmation(use_fallback=False)
 
-    def test_different_kits_require_review_with_the_same_teams(self):
-        batch_id, (first, _) = self.upload("first.mp4", "second.mp4")
-        with patch.object(processing, "_confirmed_team_names", side_effect=[
-            ("Chelsea", "Everton"), ("Chelsea", "Arsenal"), ("Everton", "Chelsea"),
-        ]):
+    def test_second_clip_supplies_missing_kit_before_single_confirmation(self):
+        self.check_single_confirmation(use_fallback=True)
+
+    def check_single_confirmation(self, *, use_fallback):
+        with patch.object(batches, "load_features", return_value={
+            "batch_uploads": True, "batch_confirm_teams_once": True,
+        }):
+            batch_id, (first, second, _) = self.upload("first.mp4", "second.mp4", "third.mp4")
+        state = batches._load(batch_id)
+        first_path, second_path = (batches._source(state, clip) for clip in (first, second))
+
+        def sample(color, size):
+            return processing.TeamSample(
+                color=np.asarray(color), crop=np.zeros((size, size, 3), dtype=np.uint8),
+                sharpness=100.0,
+            )
+
+        white = [sample([255, 255, 255], 40) for _ in range(24)]
+        black = [sample([0, 0, 0], 40) for _ in range(24)]
+        second_samples = [sample([255, 255, 255], 80) for _ in range(24)] + black
+        samples = [white, second_samples] if use_fallback else [white + black]
+        with (
+            patch.object(batches, "load_features", return_value={}),
+            patch.object(processing, "_sample_team_kits", side_effect=samples) as sample_kits,
+            patch.object(processing, "render_team_sample") as render_sample,
+            patch.object(processing.cv2, "imwrite", return_value=True),
+        ):
+            batches._detect(batch_id, first["chunk_id"], first["job_id"])
+            expected = [call(str(first_path))]
+            if use_fallback:
+                expected.append(call(second_path))
+            self.assertEqual(sample_kits.call_args_list, expected)
+            status = self.client.get(f"/api/batches/{batch_id}").json()
+            self.assertEqual(status["active_chunk_id"], first["chunk_id"])
+            self.assertTrue(status["confirm_teams_once"])
+            self.assertEqual(status["chunks"][0]["status"], "awaiting_team_confirmation")
+            self.assertEqual(len(status["chunks"][0]["team_candidates"]), 2)
+            self.assertEqual([clip["status"] for clip in status["chunks"][1:]], ["pending", "pending"])
+            self.assertIsNone(self.current(batch_id, 1)["job_id"])
+            colors = processing._job_snapshot(first["job_id"])["detected_team_colors"]
+            white_index = colors.index([255, 255, 255])
+            rendered = render_sample.call_args_list
+            self.assertIn(id(rendered[white_index * processing.TEAM_SAMPLE_IMAGES_PER_TEAM].args[0]),
+                          {id(sample) for sample in white})
+
+            path = f"/api/batches/{batch_id}/chunks/{first['chunk_id']}/teams"
             payload = {"team_1_id": 1, "team_2_id": 2}
-            processing._set_job(
-                first["job_id"], status="awaiting_team_confirmation",
-                detected_team_colors=[[0, 0, 0], [255, 255, 255]],
-            )
-            url = f"/api/batches/{batch_id}/chunks/{first['chunk_id']}/teams"
-            self.assertEqual(self.client.post(url, json=payload).status_code, 202)
+            with patch.object(processing, "_confirmed_team_names", return_value=("Chelsea", "Everton")):
+                self.assertEqual(self.client.post(path, json=payload).status_code, 202)
+            confirmed = processing._job_snapshot(first["job_id"])
             self.complete(first, 1)
-            second = self.current(batch_id, 1)
+
+            for index in (1, 2):
+                clip = self.current(batch_id, index)
+                batches._detect(batch_id, clip["chunk_id"], clip["job_id"])
+                job = processing._job_snapshot(clip["job_id"])
+                for field in ("team_a_name", "team_b_name", "team_a_color", "team_b_color"):
+                    self.assertEqual(job[field], confirmed[field])
+                self.assertIsNone(job["team_candidates"])
+                self.queue.assert_called_with(processing._process_job, clip["job_id"])
+                url = f"/api/batches/{batch_id}/chunks/{clip['chunk_id']}/teams"
+                self.assertEqual(self.client.post(url, json=payload).status_code, 409)
+                self.complete(clip, index + 1)
+            self.assertEqual(sample_kits.call_args_list, expected)
+
+    def test_default_batch_resamples_later_kits_and_allows_confirmation(self):
+        batch_id, (first, _, _) = self.upload("first.mp4", "second.mp4", "third.mp4")
+        self.assertFalse(batches._load(batch_id)["confirm_teams_once"])
+
+        def detect(job_id, *, fallback_video):
+            self.assertIsNone(fallback_video)
             processing._set_job(
-                second["job_id"], status="awaiting_team_confirmation",
-                detected_team_colors=[[255, 0, 0], [0, 0, 255]],
+                job_id, status="awaiting_team_confirmation",
+                detected_team_colors=next(colors),
             )
-            url = f"/api/batches/{batch_id}/chunks/{second['chunk_id']}/teams"
-            self.assertEqual(self.current(batch_id, 1)["status"], "awaiting_team_confirmation")
-            self.assertEqual(self.client.post(url, json=payload).status_code, 422)
-            self.assertEqual(self.client.post(url, json=payload).status_code, 202)
+
+        colors = iter([
+            [[0, 0, 0], [255, 255, 255]],
+            [[250, 250, 250], [5, 5, 5]],
+            [[255, 0, 0], [0, 0, 255]],
+        ])
+        payload = {"team_1_id": 1, "team_2_id": 2}
+        with (
+            patch.object(batches, "load_features", return_value={}),
+            patch.object(processing, "_detect_team_candidates", side_effect=detect) as sample_kits,
+            patch.object(processing, "_confirmed_team_names", return_value=("Chelsea", "Everton")),
+        ):
+            batches._detect(batch_id, first["chunk_id"], first["job_id"])
+            path = f"/api/batches/{batch_id}/chunks/{first['chunk_id']}/teams"
+            self.assertEqual(self.client.post(path, json=payload).status_code, 202)
+            self.complete(first, 1)
+
+            second = self.current(batch_id, 1)
+            batches._detect(batch_id, second["chunk_id"], second["job_id"])
+            job = processing._job_snapshot(second["job_id"])
+            self.assertEqual((job["team_a_name"], job["team_b_name"]), ("Everton", "Chelsea"))
+            self.complete(second, 2)
+
+            third = self.current(batch_id, 2)
+            batches._detect(batch_id, third["chunk_id"], third["job_id"])
+            self.assertEqual(self.current(batch_id, 2)["status"], "awaiting_team_confirmation")
+            path = f"/api/batches/{batch_id}/chunks/{third['chunk_id']}/teams"
+            self.assertEqual(self.client.post(path, json=payload).status_code, 202)
+            self.assertEqual(sample_kits.call_count, 3)
 
     def test_summary_grows_with_each_video_and_retains_event_clip_links(self):
         batch_id, chunks = self.upload("first.mp4", "second.mp4", "third.mp4")

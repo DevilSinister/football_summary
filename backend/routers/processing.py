@@ -151,7 +151,7 @@ def _create_job(
         _jobs[job_id] = {
             "job_id": job_id,
             "status": "queued" if observer else "uploaded",
-            "stage": "Queued for kit detection" if observer else "Video uploaded",
+            "stage": "In queue" if observer else "Video uploaded",
             "progress_percent": 10,
             "video_path": str(video_path),
             "observer": observer,
@@ -173,7 +173,71 @@ def _rgb_hex(rgb: list[int] | tuple[int, int, int]) -> str:
     return "#{:02X}{:02X}{:02X}".format(*[int(value) for value in rgb])
 
 
-def _detect_team_candidates(job_id: str) -> None:
+def _sample_team_kits(video_path: str | Path) -> list[TeamSample]:
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        raise RuntimeError("The uploaded video could not be opened.")
+    try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS)) or 25.0
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+
+        # Scan the whole video, not just the first 45 seconds, and take more
+        # frames from longer clips. The old fixed 12 frames over the opening
+        # 45s is how the two-team model could end up resting on a couple of
+        # players.
+        duration = frame_count / max(fps, 1.0)
+        sample_frames = int(
+            min(CALIBRATION_MAX_FRAMES, max(CALIBRATION_MIN_FRAMES, duration / 2.0))
+        )
+        last_frame = max(frame_count - 1, 0)
+        positions = (
+            np.linspace(0, last_frame, num=sample_frames, dtype=int)
+            if last_frame
+            else np.asarray([0])
+        )
+
+        frames = []
+        for position in positions:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, int(position))
+            ok, frame = capture.read()
+            if ok:
+                frames.append(frame)
+    finally:
+        capture.release()
+    if not frames:
+        raise RuntimeError("No readable frames were found in the uploaded video.")
+
+    tracker = _get_tracker()
+    detections = tracker.detect_outfield_players(frames)
+    # Do not admit crops so small the kit colour is mostly noise, but scale the
+    # floor to the source resolution so 720p and 1080p are not held to a 480p
+    # threshold.
+    min_crop_height = max(28, int(frame_height * 0.06))
+    samples: list[TeamSample] = []
+    for frame, boxes in zip(frames, detections):
+        for bbox in boxes:
+            crop = safe_player_crop(
+                frame, bbox, min_height=min_crop_height, min_width=12
+            )
+            if crop is None:
+                continue
+            color = kit_color_bgr(frame, bbox)
+            if color is None:
+                continue
+            samples.append(
+                TeamSample(
+                    color=color,
+                    crop=crop,
+                    frame=frame,
+                    bbox=bbox,
+                    sharpness=crop_sharpness(crop),
+                )
+            )
+    return samples
+
+
+def _detect_team_candidates(job_id: str, *, fallback_video: Path | None = None) -> None:
     job = _job_snapshot(job_id)
     if job is None:
         return
@@ -186,74 +250,25 @@ def _detect_team_candidates(job_id: str) -> None:
             progress_percent=11,
         )
 
-        capture = cv2.VideoCapture(job["video_path"])
-        if not capture.isOpened():
-            raise RuntimeError("The uploaded video could not be opened.")
-        try:
-            fps = float(capture.get(cv2.CAP_PROP_FPS)) or 25.0
-            frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-            frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
-
-            # Scan the whole video, not just the first 45 seconds, and take more
-            # frames from longer clips. The old fixed 12 frames over the opening
-            # 45s is how the two-team model could end up resting on a couple of
-            # players.
-            duration = frame_count / max(fps, 1.0)
-            sample_frames = int(
-                min(CALIBRATION_MAX_FRAMES, max(CALIBRATION_MIN_FRAMES, duration / 2.0))
-            )
-            last_frame = max(frame_count - 1, 0)
-            positions = (
-                np.linspace(0, last_frame, num=sample_frames, dtype=int)
-                if last_frame
-                else np.asarray([0])
-            )
-
-            frames = []
-            for position in positions:
-                capture.set(cv2.CAP_PROP_POS_FRAMES, int(position))
-                ok, frame = capture.read()
-                if ok:
-                    frames.append(frame)
-        finally:
-            capture.release()
-        if not frames:
-            raise RuntimeError("No readable frames were found in the uploaded video.")
-
-        tracker = _get_tracker()
-        detections = tracker.detect_outfield_players(frames)
-        # Do not admit crops so small the kit colour is mostly noise, but scale the
-        # floor to the source resolution so 720p and 1080p are not held to a 480p
-        # threshold.
-        min_crop_height = max(28, int(frame_height * 0.06))
-        samples: list[TeamSample] = []
-        for frame, boxes in zip(frames, detections):
-            for bbox in boxes:
-                crop = safe_player_crop(
-                    frame, bbox, min_height=min_crop_height, min_width=12
-                )
-                if crop is None:
-                    continue
-                color = kit_color_bgr(frame, bbox)
-                if color is None:
-                    continue
-                samples.append(
-                    TeamSample(
-                        color=color,
-                        crop=crop,
-                        frame=frame,
-                        bbox=bbox,
-                        sharpness=crop_sharpness(crop),
-                    )
-                )
-
-        centers_rgb, ranked = rank_team_samples(
-            samples,
+        samples = _sample_team_kits(job["video_path"])
+        rank_options = dict(
             min_samples=CALIBRATION_MIN_SAMPLES,
             min_per_cluster=CALIBRATION_MIN_PER_CLUSTER,
             min_separation=CALIBRATION_MIN_SEPARATION,
             per_team=TEAM_SAMPLE_IMAGES_PER_TEAM,
         )
+        try:
+            centers_rgb, ranked = rank_team_samples(samples, **rank_options)
+        except ValueError:
+            if fallback_video is None:
+                raise
+            _set_job(job_id, stage="Finding the missing kit in the next video")
+            fallback_samples = _sample_team_kits(fallback_video)
+            centers_rgb, ranked = rank_team_samples(
+                samples + fallback_samples,
+                preferred_samples=samples,
+                **rank_options,
+            )
         candidates = []
         for index, choices in enumerate(ranked, start=1):
             # A zoomed-out view with the player outlined, at a fixed readable size.
@@ -583,6 +598,8 @@ def _process_job(job_id: str) -> None:
             whisper_model_instance=model_cache.whisper(),
             squads={1: _db_squad(job["team_a_name"]), 2: _db_squad(job["team_b_name"])},
             confirmed_team_centers=True,
+            require_highlight_clips=bool(job.get("observer")),
+            no_highlight_reel=bool(job.get("observer")),
             return_pipeline_result=True,
             detections_cb=report_detections,
             team_a_name=job["team_a_name"],
@@ -807,7 +824,9 @@ def confirm_teams(
     return _queue_analysis(job_id, _confirmed_team_names(payload))
 
 
-def _queue_analysis(job_id: str, names: tuple[str, str], *, batch: bool = False):
+def _queue_analysis(
+    job_id: str, names: tuple[str, str], *, batch: bool = False, kit_colors: list | None = None,
+):
     team_1_name, team_2_name = names
     if team_1_name.casefold() == team_2_name.casefold():
         raise HTTPException(status_code=422, detail="Choose a different team for each kit.")
@@ -817,12 +836,14 @@ def _queue_analysis(job_id: str, names: tuple[str, str], *, batch: bool = False)
             raise HTTPException(status_code=404, detail="Processing job not found.")
         if bool(job.get("observer")) != batch:
             raise HTTPException(409, detail="Confirm this clip from its batch screen.")
-        if job["status"] != "awaiting_team_confirmation":
+        using_reference = batch and kit_colors is not None
+        expected_status = "preparing" if using_reference else "awaiting_team_confirmation"
+        if job["status"] != expected_status:
             raise HTTPException(
                 status_code=409,
                 detail=f"Team names cannot be confirmed while the job is {job['status']}.",
             )
-        colors = job.get("detected_team_colors")
+        colors = kit_colors if using_reference else job.get("detected_team_colors")
         if not colors or len(colors) != 2:
             raise HTTPException(status_code=409, detail="Detected team colors are unavailable.")
         job.update(
@@ -832,7 +853,7 @@ def _queue_analysis(job_id: str, names: tuple[str, str], *, batch: bool = False)
                 "team_b_name": team_2_name,
                 "team_b_color": _rgb_hex(colors[1]),
                 "status": "queued",
-                "stage": "Team names confirmed",
+                "stage": "Queued for event detection" if using_reference else "Team names confirmed",
                 "progress_percent": 14,
             }
         )

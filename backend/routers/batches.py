@@ -153,7 +153,7 @@ def _record_job(batch_id: str, chunk_id: str, job: dict) -> None:
                 score_sheet=result["score_sheet"],
                 event_counts=result["event_counts"],
                 highlight_files=_highlight_files(
-                    job["job_id"], [clip["url"] for clip in result["clips"]],
+                    [clip["url"] for clip in result["clips"]],
                 ),
                 team_candidates=None,
             )
@@ -165,7 +165,11 @@ def _record_job(batch_id: str, chunk_id: str, job: dict) -> None:
         if job["status"] == "completed":
             _remove_source(state, chunk)
             _advance(state)
-        if job["status"] == "awaiting_team_confirmation" and state.get("kit_reference"):
+        if (
+            not state.get("confirm_teams_once")
+            and job["status"] == "awaiting_team_confirmation"
+            and state.get("kit_reference")
+        ):
             names = _match_kits(state["kit_reference"], job["detected_team_colors"])
             if names:
                 processing._queue_analysis(job["job_id"], names, batch=True)
@@ -183,7 +187,7 @@ def _create_chunk_job(state: dict, chunk: dict) -> None:
             collect_player_reference=not any(row["status"] == "completed" for row in state["chunks"]),
             player_reference=state.get("player_reference"),
         ),
-        status="queued", stage="Queued for kit detection", progress_percent=0,
+        status="queued", stage="In queue", progress_percent=0,
         error=None, team_candidates=None, clock=None,
     )
 
@@ -191,12 +195,26 @@ def _create_chunk_job(state: dict, chunk: dict) -> None:
 def _detect(batch_id: str, chunk_id: str, job_id: str) -> None:
     with LOCK:
         state = _load(batch_id)
-        path = _source(state, _chunk(state, chunk_id))
+        chunk = _chunk(state, chunk_id)
+        path = _source(state, chunk)
+        confirm_teams_once = state.get("confirm_teams_once", False)
+        reference = state.get("kit_reference") if confirm_teams_once else None
+        fallback_video = None
+        if confirm_teams_once and reference is None:
+            fallback = next((
+                row for row in state["chunks"]
+                if row["index"] > chunk["index"] and not row["excluded"]
+            ), None)
+            if fallback is not None:
+                fallback_video = _source(state, fallback)
+    read_scoreboard = load_features().get("read_scoreboard")
     processing._set_job(
-        job_id, status="detecting_teams", stage="Reading match clock", progress_percent=10,
+        job_id, status="preparing",
+        stage="Reading match clock" if read_scoreboard else "Preparing video",
+        progress_percent=10,
     )
     clock = None
-    if load_features().get("read_scoreboard"):
+    if read_scoreboard:
         try:
             engine = processing.model_cache.paddle_ocr()
             if engine is not None:
@@ -208,13 +226,14 @@ def _detect(batch_id: str, chunk_id: str, job_id: str) -> None:
             state = _load(batch_id)
             _chunk(state, chunk_id)["clock"] = clock
             _save(state)
-    processing._detect_team_candidates(job_id)
+    if reference:
+        processing._queue_analysis(job_id, reference["names"], batch=True, kit_colors=reference["colors"])
+    else:
+        processing._detect_team_candidates(job_id, fallback_video=fallback_video)
 
 
-def _highlight_files(job_id: str, event_urls: list[str]) -> list[str]:
-    if processing._reel(job_id):
-        return [processing.REEL_FILE_NAME]
-    # Keep the per-event clips when a chunk reel could not be produced.
+def _highlight_files(event_urls: list[str | None]) -> list[str]:
+    # Merged events can share a clip. Deduplicate within this clip's job only.
     names = (url.rsplit("/", 1)[-1] for url in event_urls if url)
     return list(dict.fromkeys(name for name in names if processing._SAFE_CLIP_NAME.fullmatch(name)))
 
@@ -244,14 +263,15 @@ def _assemble(batch_id: str) -> None:
             state = _load(batch_id)
             state.update(
                 status="assembly_failed",
-                error="Could not build the combined highlight. Check that FFmpeg and the chunk reels are available.",
+                error="Could not build Complete Highlights. Check that FFmpeg and the clip files are available.",
             )
             _save(state)
 
 
 @router.post("", status_code=202)
 async def submit_batch(videos: list[UploadFile] = File(...), user_id: int | None = Form(None)):
-    if not load_features().get("batch_uploads"):
+    features = load_features()
+    if not features.get("batch_uploads"):
         raise HTTPException(409, "Multiple-video analysis is disabled.")
     if not 2 <= len(videos) <= MAX_CHUNKS:
         raise HTTPException(422, f"Choose between 2 and {MAX_CHUNKS} videos from the same match.")
@@ -267,6 +287,7 @@ async def submit_batch(videos: list[UploadFile] = File(...), user_id: int | None
         "batch_id": batch_id, "user_id": user_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "status": "processing", "chunks": [], "teams": None,
+        "confirm_teams_once": features.get("batch_confirm_teams_once", False),
         "order": [], "reel_url": None, "error": None, "active_chunk_id": None,
     }
     try:
@@ -339,6 +360,8 @@ def batch_status(batch_id: str):
             chunks.append(row)
         return {
             **{key: state[key] for key in ("batch_id", "status", "error", "reel_url", "order")},
+            "active_chunk_id": state.get("active_chunk_id"),
+            "confirm_teams_once": state.get("confirm_teams_once", False),
             "team_names": (state.get("kit_reference") or {}).get("names") or state["teams"],
             "chunks": chunks,
         }
@@ -424,7 +447,11 @@ def confirm_chunk(batch_id: str, chunk_id: str, payload: TeamConfirmationRequest
     with LOCK:
         state = _load(batch_id)
         chunk = _chunk(state, chunk_id)
-        if chunk["excluded"] or chunk["status"] != "awaiting_team_confirmation":
+        if (
+            (state.get("confirm_teams_once") and state.get("kit_reference"))
+            or chunk["excluded"]
+            or chunk["status"] != "awaiting_team_confirmation"
+        ):
             raise HTTPException(409, "This chunk is no longer awaiting team confirmation.")
         names = processing._confirmed_team_names(payload)
         teams = sorted(name.casefold() for name in names)
@@ -462,7 +489,6 @@ def _recover_match(chunk: dict) -> bool:
             for team in summary["teams"]
         ],
         highlight_files=_highlight_files(
-            chunk["job_id"],
             [event["clipFileLocation"] for event in sorted(
                 summary["events"], key=lambda event: event["timeSec"] or 0,
             )],
@@ -552,7 +578,7 @@ def restore_batches() -> None:
                 if state["status"] == "assembling":
                     state.update(
                         status="assembly_failed",
-                        error="The server restarted while building the highlight. Retry the highlight.",
+                        error="The server restarted while building Complete Highlights. Retry to continue.",
                     )
                 _save(state)
                 for chunk in state["chunks"]:

@@ -37,9 +37,16 @@ def _cut_with_opencv(video_path: str, plan: ClipPlan, destination: str, fps: flo
             writer.release()
     finally:
         capture.release()
-    if written == 0 and os.path.exists(destination):
+    if written:
+        output = cv2.VideoCapture(destination)
+        try:
+            if output.read()[0]:
+                return True
+        finally:
+            output.release()
+    if os.path.exists(destination):
         os.remove(destination)
-    return written > 0
+    return False
 
 
 def export_highlights(
@@ -74,22 +81,21 @@ def export_highlights(
     os.makedirs(clip_dir, exist_ok=True)
 
     info = probe(video_path) if ffmpeg_binary() else None
-    summary["encoder"] = "ffmpeg" if info is not None else "opencv"
     if info is None:
         print("ffmpeg/ffprobe not found: writing silent clips with OpenCV and no reel")
 
     written_paths: List[str] = []
+    encoders = set()
     for number, plan in enumerate(plans, start=1):
         file_name = f"{plan.primary_type}-{number:02d}.mp4"
         path = os.path.join(clip_dir, file_name)
         start_seconds = plan.start / fps
         duration_seconds = plan.frame_count / fps
-        if info is not None:
-            ok = cut_clip(video_path, path, start_seconds, duration_seconds, info)
-        else:
-            ok = _cut_with_opencv(video_path, plan, path, fps)
-        if not ok:
-            continue
+        used_ffmpeg = info is not None and cut_clip(video_path, path, start_seconds, duration_seconds, info)
+        if not used_ffmpeg:
+            if not _cut_with_opencv(video_path, plan, path, fps):
+                continue
+        encoders.add("ffmpeg" if used_ffmpeg else "opencv")
         written_paths.append(path)
         url = f"{url_prefix.rstrip('/')}/{file_name}" if url_prefix else None
         end_seconds = round((plan.end + 1) / fps, 3)
@@ -114,13 +120,15 @@ def export_highlights(
                 "event_types": list(plan.event_types),
                 "start_seconds": round(start_seconds, 3),
                 "end_seconds": end_seconds,
-                "has_audio": bool(info and info.has_audio),
+                "has_audio": bool(used_ffmpeg and info.has_audio),
                 "size_bytes": os.path.getsize(path),
             }
         )
 
-    # A reel of one clip would be a second copy of it.
-    if reel and info is not None and len(written_paths) >= 2:
+    summary["encoder"] = " + ".join(sorted(encoders)) or None
+    # Stream copying requires a common encoder. Batch assembly separately
+    # normalizes its individual files, including silent fallback clips.
+    if reel and encoders == {"ffmpeg"} and len(written_paths) >= 2:
         reel_path = os.path.join(clip_dir, REEL_FILE_NAME)
         if concat_clips(written_paths, reel_path):
             summary["reel"] = {

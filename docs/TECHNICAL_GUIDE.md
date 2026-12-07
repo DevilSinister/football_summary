@@ -1398,28 +1398,35 @@ before the upload starts.
 
 | Route | Result |
 | --- | --- |
-| `GET /api/batches/{batch_id}` | Batch and chunk progress, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |
-| `GET /api/batches/{batch_id}/summary` | Merged match summary for completed videos, with clip-relative times, one-based source video numbers, and the master reel URL when ready |
+| `GET /api/batches/{batch_id}` | Batch and chunk progress, active chunk ID, team confirmation mode, kit photos, confirmed clocks, saved match IDs, playback order, and reel URL |
+| `GET /api/batches/{batch_id}/summary` | Merged match summary for completed videos, with clip-relative times, one-based source video numbers, and the Complete Highlights URL when ready |
 | `POST /api/batches/{batch_id}/written-summary` | Written recap of the merged events |
-| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the match teams for the first video or resolve an ambiguous kit assignment on a later one |
+| `POST /api/batches/{batch_id}/chunks/{chunk_id}/teams` | Confirm the match teams for setup or review an ambiguous kit assignment |
 | `POST /api/batches/{batch_id}/chunks/{chunk_id}/retry` | Retry a failed chunk from its saved upload |
 | `POST /api/batches/{batch_id}/chunks/{chunk_id}/exclude` | Exclude a failed chunk while keeping at least one included chunk |
 | `POST /api/batches/{batch_id}/retry-highlight` | Retry failed reel assembly after all included chunks complete |
 | `GET /api/batches/{batch_id}/highlight` | Combined MP4 when a reel was produced |
 
-Each batch starts one video at a time in upload order. Later videos stay pending
-until the current video completes. They compare both detected kit colors with the
-confirmed reference in Lab color space and reuse the two team names when the
-assignment is unambiguous. The app offers the confirmed pair for manual kit
-assignment when the colors are unclear. A failed video pauses its batch until
-the user retries or excludes it. Each video keeps its own persisted analysis.
+Each batch runs event detection one video at a time in upload order. By
+default, the server samples kit colors for each video. It compares those
+colors with the first confirmed kit reference and asks for review when the
+assignment is ambiguous.
+
+`batch_confirm_teams_once` defaults to off. When enabled, the batch samples
+the first included clip and, if it lacks two supported kit clusters, pools
+samples from the next included clip. The manifest saves this flag at upload
+and stores the confirmed team names and RGB kit centers together. Every clip
+in that batch uses the saved centers for event detection.
+
+A failed video pauses its batch until the user retries or excludes it. Each
+video keeps its own persisted analysis.
 The first successfully analyzed video also samples player appearances using
 OSNet and spends a bounded additional shirt OCR budget on the clearest
 tracks. It checkpoints a representative embedding for a player only when
 the track has repeated appearance observations and independent, confident
 jersey or commentary evidence. Later videos match against those references
-within the same team, even when kit cluster order swaps. A close but ambiguous
-match gives no identity evidence. Names still come from the roster.
+within the same confirmed team. A close but ambiguous match gives no identity
+evidence. Names still come from the roster.
 Batch state is checkpointed under `backend/uploads/batches/`. The server restores
 completed chunks from their checkpoint or saved SQL match and makes interrupted
 chunks retryable after a restart. Pending videos remain queued. Completed and excluded chunk sources are
@@ -1428,11 +1435,18 @@ directory to retain the combined reels and their manifests.
 
 When scoreboard reading is on, two consistent advancing OCR readings confirm a
 broadcast clock. Readable clips are ordered by period and time, followed by
-untimed clips in upload order. FFmpeg and FFprobe normalize and join the chunk
-highlights, including mixed resolutions and clips without audio. The Flutter
-batch screen polls progress every three seconds and opens the shared match
-summary as soon as a video finishes. It refreshes the timeline after each
-completion, preserving event clip links and identifying their source video.
+untimed clips in upload order. Complete Highlights uses each chunk's
+individual event clips. FFmpeg and FFprobe normalize them before joining,
+including mixed resolutions and clips without audio. The exporter retries a
+failed FFmpeg seek with output trimming and then tries a silent OpenCV cut.
+If a batch cannot export a clip for a highlight-worthy event, the chunk
+fails before match persistence and keeps its source for retry. The
+Flutter batch screen polls progress every three seconds and opens the shared match
+summary as soon as a video finishes. When `batch_queue_modal` is enabled,
+the bottom bar opens a live queue sheet showing current progress, the next
+video, and the waiting count. This switch defaults to off and comes from
+`GET /api/features` when the batch screen opens. The app refreshes the timeline
+after each completion, preserving event clip links and identifying their source video.
 The score uses the higher of the largest saved score and the total detected
 goals attributed to each team, since broadcast scores can already be cumulative.
 Overlapping source footage can still report the same play more than once.
@@ -2019,7 +2033,7 @@ verify on a device.
   starting with `/` is prefixed with `AppConfig.processingApiBaseUrl`; an
   absolute file-system path is converted by finding the `clips` (or `events`)
   segment and rebuilding `/api/processing/clips/<jobId>/<file>`.
-- The match summary plays `reelUrl` in the Master reel section above the score. The event player starts at the beginning of each clip.
+- The match summary plays `reelUrl` in the Complete Highlights section above the score. The event player starts at the beginning of each clip.
 
 ### 7.4 Services and models in brief
 

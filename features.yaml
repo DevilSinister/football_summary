@@ -35,6 +35,18 @@ batch_uploads:
   what_it_does: Analyses multiple videos of the same match and combines their highlights.
   accuracy: Confirmed broadcast clocks are ordered first. Other chunks keep their upload order.
 
+batch_confirm_teams_once:
+  enabled: no
+  app_rebuild_needed: no
+  what_it_does: Confirms kits once per new batch, using the next clip if the first lacks kit evidence, then reuses the confirmed kits for every clip.
+  accuracy: Unmeasured on labelled footage.
+
+batch_queue_modal:
+  enabled: no
+  app_rebuild_needed: no
+  what_it_does: Makes the bottom processing bar open a live modal with clip progress and queue counts.
+  accuracy: Not applicable.
+
 # ---- Goals ----------------------------------------------------------------
 
 detect_goals:
