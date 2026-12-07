@@ -382,7 +382,7 @@ class IdentityTracker:
         }
 
     def name_for(self, track_id: int, concurrent: Iterable[int] = ()) -> Optional[dict]:
-        """Name for a track when it is probable enough, else None."""
+        """Name and team for a track with sufficient evidence."""
         track = self._find(int(track_id))
         if track is None:
             return None
@@ -393,6 +393,7 @@ class IdentityTracker:
         return {
             "jersey_number": candidate.jersey_no,
             "player_name": candidate.name,
+            "team_id": track.team_id,
             "probability": round(probability, 3),
             "observations": track.observations,
         }

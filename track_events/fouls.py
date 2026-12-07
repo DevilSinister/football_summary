@@ -52,6 +52,10 @@ STOP_NEAR_CONTACT_HEIGHTS = 4.0
 STANDING_HISTORY_SECONDS = 2.0
 # Contacts are kept this long so a card shown later can be tied to its foul.
 CONTACT_HISTORY_SECONDS = 60.0
+ATTRIBUTION_WINDOW_SECONDS = 2.0
+ATTRIBUTION_TEAM_CONFIDENCE = 0.6
+ATTRIBUTION_RESTART_CONFIDENCE = 0.45
+ATTRIBUTION_CONTACT_SECONDS = 0.12
 
 CONFIDENCE_BOTH = 0.75
 CONFIDENCE_DOWN = 0.6
@@ -91,6 +95,7 @@ class Contact:
     holder: Optional[int]
     point: Tuple[float, float]
     standing: Dict[int, float]
+    controlled_holder: Optional[int] = None
     down_run: Dict[int, int] = field(default_factory=dict)
     down: Optional[int] = None  # the track that went down
     stopped: bool = False
@@ -103,12 +108,14 @@ class Contact:
 
 
 class FoulDetector:
-    def __init__(self, fps: float) -> None:
+    def __init__(self, fps: float, *, track_attribution: bool = False) -> None:
         self.fps = max(float(fps), 1.0)
         self._boxes: Dict[int, Deque[Tuple[int, float]]] = {}
         self._ball: Deque[Tuple[int, float, float]] = deque(maxlen=int(self.fps * 10))
         self._open: List[Contact] = []
         self.history: Deque[Contact] = deque()
+        # Spotting is fused at the end of the video, after the card history expires.
+        self._attribution_contacts: Optional[List[Contact]] = [] if track_attribution else None
 
     # ----------------------------------------------------------------- update
     def update(
@@ -118,6 +125,8 @@ class FoulDetector:
         ball_centre: Optional[Tuple[float, float]],
         holder: int,
         scale: float,
+        *,
+        controlled_holder: Optional[int] = None,
     ) -> List[dict]:
         """Foul proposals resolved on this frame (see ``_proposal``)."""
         if ball_centre is not None:
@@ -133,7 +142,7 @@ class FoulDetector:
                 proposals.extend(self._resolve(contact, frame_number))
         self._open = [c for c in self._open if not c.resolved]
 
-        self._find_contacts(frame_number, players, holder, scale)
+        self._find_contacts(frame_number, players, holder, scale, controlled_holder)
         self._trim_history(frame_number)
         return proposals
 
@@ -179,6 +188,49 @@ class FoulDetector:
         proposal["details"]["rule"] = "card shown after opponents' contact near the ball"
         return proposal
 
+    def attribute_spotted_fouls(self, events: List[dict]) -> None:
+        """Supply participants for accepted model-only fouls when the tracks agree."""
+        window = ATTRIBUTION_WINDOW_SECONDS * self.fps
+        for event in events:
+            if event.get("event") != "foul" or event.get("source") != "spotting" or event.get("participants"):
+                continue
+            frame = event["frame"]
+            nearby = [
+                contact for contact in self._attribution_contacts or ()
+                if not contact.emitted and contact.frame <= frame + window
+                and contact.last_frame >= frame - window
+            ]
+            if len({contact.pair for contact in nearby}) != 1:
+                continue
+
+            details = event.setdefault("details", {})
+            restart = details.get("evidence", {}).get("free_kick_or_penalty", 0)
+            attributed = []
+            for contact in nearby:
+                if any(team["team_confidence"] < ATTRIBUTION_TEAM_CONFIDENCE
+                       for team in contact.players.values()):
+                    continue
+                if contact.down is not None:
+                    attributed.append((contact, contact.down, "player down"))
+                elif (
+                    contact.controlled_holder is not None and restart >= ATTRIBUTION_RESTART_CONFIDENCE
+                    and contact.last_frame - contact.frame >= ATTRIBUTION_CONTACT_SECONDS * self.fps
+                ):
+                    attributed.append((contact, contact.controlled_holder, "possession and restart"))
+            if len({fouled for _, fouled, _ in attributed}) != 1:
+                continue
+
+            contact, fouled, role_evidence = min(attributed, key=lambda match: abs(match[0].frame - frame))
+            fouler = contact.a if contact.b == fouled else contact.b
+            event["participants"] = [
+                {"role": role, "track_id": track, **contact.players[track]}
+                for role, track in (("fouler", fouler), ("fouled", fouled))
+            ]
+            event["team_id"] = contact.players[fouler]["team_id"]
+            event["team_name"] = contact.players[fouler]["team_name"]
+            details["contact_attribution"] = {"frame": contact.frame, "role_evidence": role_evidence}
+            contact.emitted = True
+
     # --------------------------------------------------------------- helpers
     def _record_heights(self, frame_number: int, players: Dict[int, dict]) -> None:
         keep = int(self.fps * (STANDING_HISTORY_SECONDS + OUTCOME_SECONDS + STOP_SECONDS))
@@ -199,7 +251,10 @@ class FoulDetector:
             for f, x, y in self._ball
         )
 
-    def _find_contacts(self, frame_number: int, players: Dict[int, dict], holder: int, scale: float) -> None:
+    def _find_contacts(
+        self, frame_number: int, players: Dict[int, dict], holder: int, scale: float,
+        controlled_holder: Optional[int],
+    ) -> None:
         open_pairs = {c.pair: c for c in self._open}
         # Keepers are left out: their kit matches neither team, so the colour
         # reading that decides "opponents" is noise for them.
@@ -233,6 +288,7 @@ class FoulDetector:
                     b=id_b,
                     players={id_a: _snapshot(player_a), id_b: _snapshot(player_b)},
                     holder=holder if holder in (id_a, id_b) else None,
+                    controlled_holder=controlled_holder if controlled_holder in (id_a, id_b) else None,
                     point=point,
                     standing={
                         id_a: self._standing_height(id_a, frame_number),
@@ -241,6 +297,8 @@ class FoulDetector:
                 )
                 self._open.append(contact)
                 self.history.append(contact)
+                if self._attribution_contacts is not None:
+                    self._attribution_contacts.append(contact)
                 open_pairs[pair] = contact
 
     def _watch_consequences(self, contact: Contact, frame_number: int, players: Dict[int, dict], scale: float) -> None:

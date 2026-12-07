@@ -505,16 +505,20 @@ def _apply_commentary(events, words, mentions, fps, team_names, identity_tracker
                 details["assister_from"] = "commentary"
         elif kind == "foul":
             roles = foul_roles(seconds, mentions)
-            for role in ("fouler", "fouled"):
-                if roles[role] is not None:
-                    merged = _merge_role(event, role, roles[role], team_names, identity_tracker)
-                    if role == "fouler":
-                        event["scorer"] = {**(event.get("scorer") or {}), **merged}
-                        if not event.get("team_id"):
-                            # A foul found by spotting alone: the fouler's side.
-                            event["team_id"] = int(roles[role]["team_id"])
-                            event["team_name"] = team_names.get(event["team_id"])
-                    details[f"{role}_from"] = "commentary"
+            contact_teams = {
+                participant["role"]: participant["team_id"]
+                for participant in event.get("participants", ())
+            } if details.get("contact_attribution") else {}
+            for role, found in roles.items():
+                if found is None or contact_teams.get(role, found["team_id"]) != found["team_id"]:
+                    continue
+                merged = _merge_role(event, role, found, team_names, identity_tracker)
+                if role == "fouler":
+                    event["scorer"] = {**(event.get("scorer") or {}), **merged}
+                    if not event.get("team_id"):
+                        event["team_id"] = int(found["team_id"])
+                        event["team_name"] = team_names.get(event["team_id"])
+                details[f"{role}_from"] = "commentary"
         elif kind in ("yellow_card", "red_card"):
             # "yellow card for X", "X is booked": foul_roles reads both as the
             # offender, who is the booked player.
@@ -613,7 +617,7 @@ def _build_identity_tracker(args, team_names, fps, squads=None):
     )
 
 
-def _apply_identity(identity_tracker, actors):
+def _apply_identity(identity_tracker, actors, *, require_team_match=False):
     """Feed shirt-number reads in; name actors the OCR could not read."""
     track_ids = [int(a["track_id"]) for a in actors if a.get("track_id") is not None]
     for actor in actors:
@@ -626,7 +630,7 @@ def _apply_identity(identity_tracker, actors):
             continue
         track_id = int(actor["track_id"])
         named = identity_tracker.name_for(track_id, concurrent=[t for t in track_ids if t != track_id])
-        if named is None:
+        if named is None or (require_team_match and named.get("team_id") != actor.get("team_id", 0)):
             continue
         actor["jersey_number"] = named["jersey_number"]
         actor["player_name"] = named["player_name"]
@@ -713,8 +717,15 @@ def _resolve_identities(scorer_identifier, event, image_dir, url_prefix, identit
         return
     if participants:
         actors = scorer_identifier.identify_participants(participants)
+        contact_attributed = bool((event.get("details") or {}).get("contact_attribution"))
+        if contact_attributed:
+            for actor, participant in zip(actors, participants):
+                if actor.get("team_id") != participant["team_id"]:
+                    _unname(actor)
+                for field in ("team_id", "team_name", "team_confidence"):
+                    actor[field] = participant[field]
         if identity_tracker is not None:
-            _apply_identity(identity_tracker, actors)
+            _apply_identity(identity_tracker, actors, require_team_match=contact_attributed)
         event["actors"] = actors
         primary_role = PRIMARY_ROLE.get(str(event.get("event", "")).lower())
         primary = next((actor for actor in actors if actor.get("role") == primary_role), None)
@@ -1143,6 +1154,7 @@ def process_video(args, progress_cb=None):
         ball_assigner=ball_assigner,
         detect_cards=config.detect_cards and bool(getattr(args, "detect_cards", True)),
         detect_fouls=config.detect_fouls,
+        foul_track_attribution=config.foul_track_attribution,
         # Passes are always followed (cheap, rule-based): the last team-mate
         # pass to the scorer is the goal's assist. Goal-only output hides them.
         detect_passes=True,
@@ -1440,6 +1452,8 @@ def process_video(args, progress_cb=None):
     if config.detect_fouls:
         fouls_before = sum(1 for e in pending_events if e.get("event") == "foul")
         pending_events = fuse_fouls(pending_events, spotted, fps, commentary_words, config.foul_double_check)
+        if config.foul_track_attribution:
+            track_events.foul_detector.attribute_spotted_fouls(pending_events)
         fouls_after = sum(1 for e in pending_events if e.get("event") == "foul")
         print(f"Fouls: {fouls_before} from the tracks -> {fouls_after} kept after checking the other evidence")
     if config.detect_cards:

@@ -25,7 +25,7 @@ class LoadFeaturesTests(unittest.TestCase):
         self.assertEqual({item["key"] for item in details}, set(DEFAULTS))
         flags = load_features(FEATURES_FILE, log=False)
         self.assertEqual(visible_event_types(flags), ["goal", "foul", "penalty"])
-        for key in ("batch_confirm_teams_once", "batch_queue_modal"):
+        for key in ("batch_confirm_teams_once", "batch_queue_modal", "foul_track_attribution"):
             self.assertFalse(DEFAULTS[key])
             self.assertFalse(flags[key])
 
@@ -57,11 +57,13 @@ class LoadFeaturesTests(unittest.TestCase):
 class ProfileTests(unittest.TestCase):
     def test_switches_reach_the_job_profile(self):
         flags = dict(DEFAULTS, detect_cards=True, detect_passes=True, passer_name=True,
-                     commentary_names=False, highlight_clips=False, detect_penalties=True)
+                     commentary_names=False, highlight_clips=False, detect_penalties=True,
+                     foul_track_attribution=True)
         config = PipelineConfig.short_clip(features=flags)
         self.assertEqual(config.output_events, ("goal", "foul", "yellow_card", "red_card", "penalty", "pass"))
         self.assertTrue(config.detect_cards)
         self.assertTrue(config.detect_penalties)
+        self.assertTrue(config.foul_track_attribution)
         self.assertTrue(config.name_pass_players)
         self.assertFalse(config.use_commentary)
         self.assertFalse(config.highlight_clips)

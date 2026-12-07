@@ -107,6 +107,12 @@ foul_double_check:
   what_it_does: A foul is only reported when two kinds of evidence agree (player contact, the action-spotting model's "foul", a free kick or card spotted right after, the commentator saying "foul" / "booked"). Off = player contact alone is enough (more fouls, more false ones).
   accuracy: Unmeasured - no test clip with labelled fouls yet. Contact alone was wrong on the only checked foul.
 
+foul_track_attribution:
+  enabled: no
+  app_rebuild_needed: no
+  what_it_does: Assigns teams and players to model-detected fouls when there is a clear match to a tracked challenge near the ball.
+  accuracy: Experimental. Verified against synthetic contacts.
+
 fouler_name:
   enabled: yes
   app_rebuild_needed: no

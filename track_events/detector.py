@@ -42,6 +42,7 @@ from .goal_mouth import find_goal_mouth, in_mouth, mouth_height
 
 
 # Possession
+FOUL_POSSESSION_SECONDS = 0.25  # minimum control before attributing a spotted foul
 CONFIRM_FRAMES = 2            # frames a new holder needs before a switch counts
 MAX_FLIGHT_SECONDS = 2.5      # longest gap that can still be a pass
 LOOSE_BALL_TIMEOUT_SECONDS = 3.0
@@ -194,12 +195,15 @@ class TrackEventDetector:
         detect_fouls: bool = True,
         detect_passes: bool = True,
         detect_penalties: bool = True,
+        foul_track_attribution: bool = False,
     ) -> None:
         self.fps = max(float(fps), 1.0)
         self.frame_size = frame_size
         self.ball_assigner = ball_assigner or PlayerBallAssigner()
         self.card_detector = CardDetector(self.fps) if detect_cards else None
-        self.foul_detector = FoulDetector(self.fps) if detect_fouls else None
+        self.foul_detector = (
+            FoulDetector(self.fps, track_attribution=foul_track_attribution) if detect_fouls else None
+        )
         self.detect_passes = bool(detect_passes)
         self.detect_penalties = bool(detect_penalties)
 
@@ -406,11 +410,15 @@ class TrackEventDetector:
             emitted.extend(self._update_penalty(frame_number, players, ball_centre))
         emitted.extend(self._update_goal_line(frame_number))
         if self.foul_detector is not None:
-            emitted.extend(
-                self._foul_events(
-                    self.foul_detector.update(frame_number, players, ball_centre, holder, self._scale)
-                )
+            controlled_holder = (
+                holder if self.current is not None and holder == self.current.track_id
+                and frame_number - self.current.start_frame >= FOUL_POSSESSION_SECONDS * self.fps
+                else None
             )
+            emitted.extend(self._foul_events(self.foul_detector.update(
+                frame_number, players, ball_centre, holder, self._scale,
+                controlled_holder=controlled_holder,
+            )))
 
         if self.card_detector is not None and frame is not None and referees:
             cards = self._collect(

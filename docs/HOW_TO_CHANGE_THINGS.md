@@ -67,6 +67,7 @@ later) follows them by itself.
 | `detect_saves` | Lists goalkeeper saves (no clip) | No | No |
 | `detect_fouls` | Finds fouls, with a clip | Yes | No |
 | `foul_double_check` | Reports a foul only when two kinds of evidence agree (contact, the action-spotting model, a free kick or card right after, the commentator). Fewer false fouls | Yes | No |
+| `foul_track_attribution` | Uses a clear tracked challenge to assign teams and players to a model-detected foul. Off by default | Yes | No |
 | `fouler_name` | Names who committed the foul and who was fouled | Yes | No |
 | `detect_cards` | Finds yellow and red cards | No | No |
 | `card_double_check` | Reports a card only when two kinds of evidence agree, or the model is very sure | Yes | No |

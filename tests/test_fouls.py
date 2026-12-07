@@ -4,6 +4,10 @@ Synthetic tracks only - neither reference clip contains a foul.
 """
 
 import unittest
+from unittest.mock import Mock, patch
+
+from main import _apply_commentary, _apply_identity, _resolve_identities
+from spotting.match_events import fuse_fouls
 
 from track_events import TrackEventDetector
 
@@ -53,6 +57,85 @@ def contact(frames=5, x=350.0):
 class FoulTests(unittest.TestCase):
     def fouls(self, events):
         return [e for e in events if e["event"] == "foul"]
+
+    def test_attribution_supports_identity_trackers_with_legacy_name_lookup(self):
+        class LegacyTracker:
+            def name_for(self, track_id, concurrent=()):
+                return {"jersey_number": 7, "player_name": "Tracked player", "probability": 0.9}
+
+        actors = [{"track_id": 2, "team_id": 1}]
+        _apply_identity(LegacyTracker(), actors, require_team_match=True)
+        self.assertNotIn("player_name", actors[0])
+        _apply_identity(LegacyTracker(), actors)
+        self.assertEqual(actors[0]["player_name"], "Tracked player")
+
+        for resolved_team in (1, 2):
+            with self.subTest(resolved_team=resolved_team):
+                tracker = Mock()
+                tracker.name_for.return_value = {
+                    "jersey_number": 7, "player_name": "Tracked player", "probability": 0.9,
+                    "team_id": resolved_team,
+                }
+                actors = [{"track_id": 2, "team_id": 1}]
+                _apply_identity(tracker, actors, require_team_match=True)
+                self.assertEqual(actors[0].get("jersey_number"), 7 if resolved_team == 1 else None)
+
+    def test_a_spotted_foul_inherits_a_clear_challenge_even_after_card_history_expires(self):
+        detector = TrackEventDetector(FPS, detect_cards=False, foul_track_attribution=True)
+        observed = run(detector, approach() + contact())
+        observed += run(detector, [(crowd(), None)], start=int(70 * FPS))
+        observed += detector.finish(int(71 * FPS))
+        self.assertEqual(self.fouls(observed), [])
+        spot = {"event": "foul", "frame": 25, "confidence": 0.75}
+        restart = {"event": "direct_free_kick", "frame": 100, "confidence": 0.8}
+        fouls = fuse_fouls([], [spot, restart], FPS)
+        detector.foul_detector.attribute_spotted_fouls(fouls)
+        foul = fouls[0]
+        self.assertEqual(foul["team_id"], 2)
+        self.assertEqual({p["role"]: p["track_id"] for p in foul["participants"]},
+                         {"fouler": 2, "fouled": 1})
+        self.assertEqual(foul["details"]["contact_attribution"]["role_evidence"], "possession and restart")
+
+        # A later shirt read filed under a different team cannot name the fouler.
+        identity = Mock()
+        identity.identify_participants.return_value = [
+            {"role": "fouler", "track_id": 2, "team_id": 1, "jersey_number": 9, "player_name": "Wrong player"},
+            {"role": "fouled", "track_id": 1, "team_id": 1, "jersey_number": 8, "player_name": "Tracked player"},
+        ]
+        _resolve_identities(identity, foul, None, None)
+        self.assertEqual(foul["scorer"]["team_id"], 2)
+        self.assertIsNone(foul["scorer"]["player_name"])
+        self.assertEqual(foul["actors"][1]["jersey_number"], 8)
+        roles = {
+            "fouler": {"team_id": 1, "jersey_number": 9, "player_name": "Wrong player", "confidence": 0.9},
+            "fouled": {"team_id": 1, "jersey_number": 8, "player_name": "Tracked player", "confidence": 0.9},
+        }
+        with patch("commentary.foul_roles", return_value=roles):
+            _apply_commentary([foul], [], [], FPS, {1: "Team 1", 2: "Team 2"})
+        self.assertIsNone(foul["scorer"]["player_name"])
+        self.assertEqual(foul["actors"][1]["identity_source"], "commentary")
+
+    def test_spotted_foul_stays_unattributed_when_contact_evidence_is_ambiguous(self):
+        spot = {"event": "foul", "frame": 25, "confidence": 0.75}
+        restart = {"event": "direct_free_kick", "frame": 100, "confidence": 0.8}
+        for reason in ("disabled", "no restart", "two challenges", "low kit confidence", "untracked"):
+            with self.subTest(reason=reason):
+                detector = TrackEventDetector(FPS, detect_cards=False, foul_track_attribution=reason != "disabled")
+                frames = approach() + contact()
+                if reason == "two challenges":
+                    for players, _ in frames[20:]:
+                        players[3] = player(395, team=2)
+                if reason == "low kit confidence":
+                    for players, _ in frames:
+                        players[2]["team_confidence"] = 0.2
+                if reason != "untracked":
+                    run(detector, frames)
+                    detector.finish(len(frames))
+                spots = [spot] if reason == "no restart" else [spot, restart]
+                fouls = fuse_fouls([], spots, FPS)
+                detector.foul_detector.attribute_spotted_fouls(fouls)
+                self.assertEqual(fouls[0]["participants"], [])
+                self.assertEqual(fouls[0]["team_id"], 0)
 
     def test_player_down_after_contact_is_a_foul_on_him(self):
         detector = TrackEventDetector(FPS, detect_cards=False)

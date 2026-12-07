@@ -48,6 +48,7 @@ FEATURES: Tuple[Feature, ...] = (
     Feature("detect_saves", "Saves", False, ("save",)),
     Feature("detect_fouls", "Fouls", True, ("foul",)),
     Feature("foul_double_check", "Fouls need two kinds of evidence", False),
+    Feature("foul_track_attribution", "Link spotted fouls to tracked players", False),
     Feature("fouler_name", "Names of the players in a foul", False),
     Feature("detect_cards", "Yellow and red cards", False, ("yellow_card", "red_card")),
     Feature("card_double_check", "Cards need two kinds of evidence", False),

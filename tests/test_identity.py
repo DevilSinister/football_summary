@@ -75,7 +75,8 @@ class PosteriorTests(unittest.TestCase):
             later.add_appearance(4, unit(0))
             later.add_appearance(8, unit(0))
             later.add_appearance(9, unit(1))
-        self.assertEqual(later.name_for(8)["jersey_number"], 7)
+        named = later.name_for(8)
+        self.assertEqual((named["jersey_number"], named["team_id"]), (7, 2))
         self.assertIsNone(later.name_for(4))
         self.assertIsNone(later.name_for(9))
 

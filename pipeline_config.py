@@ -43,6 +43,7 @@ class PipelineConfig:
     name_foul_players: bool = True
     # A foul / card needs two kinds of evidence (spotting/match_events.py).
     foul_double_check: bool = False
+    foul_track_attribution: bool = False
     card_double_check: bool = False
     # Set pieces from the spotting model alone.
     detect_corners: bool = False
@@ -94,6 +95,7 @@ class PipelineConfig:
             name_pass_players=on("detect_passes") and on("passer_name"),
             name_foul_players=on("fouler_name"),
             foul_double_check=on("foul_double_check"),
+            foul_track_attribution=on("foul_track_attribution"),
             card_double_check=on("card_double_check"),
             detect_corners=on("detect_corners"),
             detect_offsides=on("detect_offsides"),
