@@ -29,6 +29,92 @@
 #  and the server log says so.
 # ===========================================================================
 
+# Flutter screens and display options. Disable authentication for guest mode.
+authentication:
+  enabled: yes
+  app_rebuild_needed: no
+favorite_matches:
+  enabled: yes
+  app_rebuild_needed: no
+favorite_matches_backend:
+  enabled: yes
+  app_rebuild_needed: no
+guest_favorites_backend:
+  enabled: yes
+  app_rebuild_needed: no
+player_reference_images:
+  enabled: yes
+  app_rebuild_needed: no
+show_history_events:
+  enabled: yes
+  app_rebuild_needed: no
+home_highlights:
+  enabled: yes
+  app_rebuild_needed: no
+all_match_highlights:
+  enabled: yes
+  app_rebuild_needed: no
+master_highlights:
+  enabled: yes
+  app_rebuild_needed: no
+separate_goal_foul_reels:
+  enabled: yes
+  app_rebuild_needed: no
+delete_match:
+  enabled: yes
+  app_rebuild_needed: no
+save_written_summary:
+  enabled: yes
+  app_rebuild_needed: no
+show_assister_on_goal:
+  enabled: yes
+  app_rebuild_needed: no
+show_goal_build_up:
+  enabled: yes
+  app_rebuild_needed: no
+summary_team_chips:
+  enabled: yes
+  app_rebuild_needed: no
+show_pass_details:
+  enabled: yes
+  app_rebuild_needed: no
+player_performance:
+  enabled: yes
+  app_rebuild_needed: no
+team_performance:
+  enabled: yes
+  app_rebuild_needed: no
+performance_search:
+  enabled: yes
+  app_rebuild_needed: no
+performance_include_assisters:
+  enabled: yes
+  app_rebuild_needed: no
+team_performance_chart:
+  enabled: yes
+  app_rebuild_needed: no
+player_performance_chart:
+  enabled: yes
+  app_rebuild_needed: no
+show_teams_initially:
+  enabled: yes
+  app_rebuild_needed: no
+show_players_initially:
+  enabled: yes
+  app_rebuild_needed: no
+show_player_chart_initially:
+  enabled: yes
+  app_rebuild_needed: no
+show_team_chart_initially:
+  enabled: yes
+  app_rebuild_needed: no
+player_team_filter:
+  enabled: yes
+  app_rebuild_needed: no
+player_full_name_match:
+  enabled: yes
+  app_rebuild_needed: no
+
 batch_uploads:
   enabled: yes
   app_rebuild_needed: no
@@ -47,6 +133,24 @@ batch_queue_modal:
   what_it_does: Makes the bottom processing bar open a live modal with clip progress and queue counts.
   accuracy: Not applicable.
 
+refresh_player_samples:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Cycles through the available photos of each detected kit during team confirmation.
+  accuracy: Not applicable.
+
+summary_team_filter:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Filters match events by team in the phone app.
+  accuracy: Uses each saved event's team assignment.
+
+show_pass_count:
+  enabled: yes
+  app_rebuild_needed: no
+  what_it_does: Shows saved passes and crosses by team in match results when pass detection is enabled.
+  accuracy: Counts each saved pass or cross once.
+
 # ---- Goals ----------------------------------------------------------------
 
 detect_goals:
@@ -62,7 +166,7 @@ goal_scorer_name:
   accuracy: 4 of 4 on one commentated match (the match the rules were tuned on); otherwise unmeasured.
 
 assister_name:
-  enabled: no
+  enabled: yes
   app_rebuild_needed: no
   what_it_does: Names the player who passed to the scorer (last team-mate pass, or commentary).
   accuracy: Unmeasured.
@@ -71,7 +175,7 @@ score_jump_goals:
   enabled: no
   app_rebuild_needed: no
   what_it_does: When the score graphic jumps by one for EACH team between two highlight clips (0-1 to 1-2), adds the goal it would otherwise miss. The goal gets the right team, but its time and scorer are a guess when nothing else saw it.
-  accuracy: Measured 7 Nov 2026 on Levante-Sevilla - the extra Sevilla goal was placed at 77.5 s, the real one was at 58 s (wrong time), so it is off. The final score comes from the graphic either way.
+  accuracy: Measured 7 Nov 2026 on Levante-Sevilla - the extra Sevilla goal was placed at 77.5 s, the real one was at 58 s (wrong time), so it is off. The score in Highlights counts recorded goals in the uploaded footage.
 
 # ---- Written recap --------------------------------------------------------
 
@@ -144,13 +248,13 @@ detect_crosses:
   accuracy: Unmeasured.
 
 detect_passes:
-  enabled: no
+  enabled: yes
   app_rebuild_needed: no
   what_it_does: Lists every pass in Match Events (no clips; a match has hundreds).
   accuracy: Unmeasured; false passes seen on close-up replays.
 
 passer_name:
-  enabled: no
+  enabled: yes
   app_rebuild_needed: no
   what_it_does: Names who passed and who received each pass ("#8 Modric -> #10 Mbappe"). Needs detect_passes. Costs extra analysis time.
   accuracy: Unmeasured. A name only lasts until the next camera cut.
@@ -196,7 +300,7 @@ commentary_names:
 read_scoreboard:
   enabled: yes
   app_rebuild_needed: no
-  what_it_does: Reads the score graphic on broadcast footage to confirm goals and the final score.
+  what_it_does: Reads the score graphic on broadcast footage to confirm goals that occur in the uploaded footage.
   accuracy: Read 3 of 6 score changes on a LaLiga highlights package; reliable on UEFA-style graphics.
 
 action_spotting:

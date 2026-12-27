@@ -73,8 +73,8 @@ later) follows them by itself.
 | `card_double_check` | Reports a card only when two kinds of evidence agree, or the model is very sure | Yes | No |
 | `detect_penalties` | Finds penalty kicks | No | No |
 | `detect_crosses` | Finds crosses into the box | No | No |
-| `detect_passes` | Lists every pass (no clips) | No | No |
-| `passer_name` | Names who passed and who received ("#8 Modric → #10 Mbappe"). Only works if `detect_passes` is also yes | No | No |
+| `detect_passes` | Lists every pass (no clips) | Yes | No |
+| `passer_name` | Names who passed and who received ("#8 Modric → #10 Mbappe"). Only works if `detect_passes` is also yes | Yes | No |
 | `detect_corners` | Lists corners (from the action-spotting model, no player) | No | No |
 | `detect_offsides` | Lists offsides (from the action-spotting model, no player) | No | No |
 | `detect_free_kicks` | Lists free kicks (from the action-spotting model, no player) | No | No |
@@ -182,6 +182,8 @@ Both of these switches in `features.yaml` default to `enabled: no`.
 The batch appears as one match in **AI Predictions**. Open that match to see
 the merged score, event clips, and Complete Highlights. Previously analyzed batches
 also appear as one match when their batch manifests are available.
+The score counts goals from the uploaded footage. A clip whose broadcast
+score changes from 4–0 to 5–0 contributes one goal.
 
 New batches use the first completed video's player references throughout the
 match. A reference needs clear player views plus a reliable shirt read or
@@ -228,9 +230,35 @@ during analysis to appear.
 The Flutter processing screen uses `lib/widgets/analysis_progress.dart` for its
 green loading bar and activity timeline. It is shared with the multi-video
 screen. General activities appear over time; goal counts and scoring teams come
-from confirmed server detections. Frame numbers and internal audio-processing
-steps are not displayed. The animated bar keeps moving independently of activity
+from confirmed server detections. It shows frame counts when the server reports
+them during event detection. The animated bar keeps moving independently of activity
 messages, while its percentage remains the server's actual progress.
+
+Use `refresh_player_samples`, `summary_team_filter` and `show_pass_count` in
+`features.yaml` to control kit photo refresh, team filters and saved pass totals
+in the Flutter app.
+
+Use Home for Highlights, Performance and Player photos. History contains
+expandable events. Tap the star to add a match to Favorites. Settings contains
+About and practice and Sign out. Restart FastAPI once for the session,
+bookmark and recap tables. Sign in again after updating Flutter.
+
+In `features.yaml`, set `authentication` to no for guest access, then relaunch
+the app. Guest matches are shared and guest stars are scoped to the device.
+Set `favorite_matches_backend` or `guest_favorites_backend` to no for local
+stars. The two storage modes keep independent sets. `save_written_summary`
+keeps a paragraph for each team and the full match. `summary_team_chips`
+switches the team selector between chips and tappable crests.
+
+Open Performance from Home or History. To change the chart or table,
+edit `lib/screens/performance_screen.dart`. For how goals, fouls and assists
+are counted, see `lib/models/performance.dart`.
+
+In Flutter, use the three dots on Home or match history to edit scores or
+delete a saved match. Enter the owner's account password to confirm. For
+a finished batch, the action applies to the combined result. The Flutter
+project's `HOW_TO_USE_THE_APP_CODE.md` has examples for both actions and the
+shared controls in `lib/components/simple_widgets.dart`.
 
 Change the centered team names, score and side crests in
 `lib/widgets/match_score_header.dart`. The home list, match history, highlights

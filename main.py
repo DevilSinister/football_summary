@@ -991,23 +991,9 @@ def describe_event(event):
     return f"{event_type.upper()} — {team}"
 
 
-def final_score_by_team(events, scoreboard_reader=None, code_to_team=None):
-    """Latest confirmed graphic score, otherwise deduplicated detected goals."""
+def final_score_by_team(events):
+    """Count deduplicated goal events in the uploaded footage."""
     score = {1: 0, 2: 0}
-    if (
-        scoreboard_reader is not None
-        and scoreboard_reader.active
-        and scoreboard_reader.tracker.state
-        and code_to_team
-    ):
-        mapped = {
-            int(code_to_team.get(code, 0)): int(value)
-            for code, value in scoreboard_reader.tracker.state.items()
-            if int(code_to_team.get(code, 0)) in score
-        }
-        if len(mapped) == 2:
-            score.update(mapped)
-            return score
     for event in events:
         if str(event.get("event", "")).lower() != "goal":
             continue
@@ -1472,7 +1458,6 @@ def process_video(args, progress_cb=None):
         )
     pending_events = _drop_model_fouls_near_track_fouls(pending_events, fps)
     pending_events = _drop_model_goals_near_pitch_goals(pending_events, fps)
-    code_to_team = None
     if scoreboard_reader is not None and scoreboard_reader.active:
         # Score-graphic goals are added to the track, pitch and model goals,
         # not substituted for them: a proposal inside a score change's window
@@ -1664,7 +1649,7 @@ def process_video(args, progress_cb=None):
     if scoreboard_reader is not None:
         metrics.increment("scoreboard_ocr_calls", scoreboard_reader.ocr_calls)
     metrics.increment("scorer_ocr_calls", getattr(jersey_reader, "_ocr_calls", 0))
-    score_by_team_id = final_score_by_team(pending_events, scoreboard_reader, code_to_team)
+    score_by_team_id = final_score_by_team(pending_events)
     result = {
         "events": pending_events,
         "score_by_team_id": score_by_team_id,

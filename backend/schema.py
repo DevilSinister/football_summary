@@ -94,6 +94,7 @@ def ensure_schema(engine: Engine) -> list[str]:
     return (
         _add_team_short_code(engine)
         + _add_event_clip_times(engine)
+        + _add_column(engine, "plays", "manual_score", "INT NULL")
         # GK/DF/MF/FW from the squad import; saves name the keeper from it.
         + _add_column(engine, "players", "position", "VARCHAR(2) NULL")
         # scorer / assister / fouler ... so a goal's two players are told apart.

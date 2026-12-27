@@ -131,10 +131,9 @@ accident, but new user-facing work goes into the app.
 - All traffic is plain HTTP. `android/app/src/main/AndroidManifest.xml` sets
   `android:usesCleartextTraffic="true"`, which `video_player` needs for
   `http://` clip URLs.
-- CORS is wide open (`allow_origins=["*"]`, `backend/app.py`). There is no
-  authentication on any processing, match, team, feature or player endpoint;
-  only `/api/users/login` checks a password, and nothing downstream checks the
-  result. Treat the server as LAN-only.
+- CORS is wide open (`allow_origins=["*"]`, `backend/app.py`). Login sessions protect account
+  favorites. Match mutations check the owner password. Existing processing,
+  match reads, teams and roster endpoints still use the trusted LAN model.
 
 ### 1.5 Repositories and what to ignore
 
@@ -403,7 +402,7 @@ its own partial dict (tests do).
 
 | Switch | `PipelineConfig` field(s) | What changes in the pipeline when it is **off** |
 | --- | --- | --- |
-| `detect_goals` | `output_events` (via `visible_event_types`) | Goals are still detected internally (the scoreboard, shot, spotting and merge logic still run) but are filtered out by `goal_output_events(...)` before naming, so they are not named, not clipped, not stored. The final score can still come from the score graphic (`final_score_by_team`), otherwise it is 0-0. |
+| `detect_goals` | `output_events` (via `visible_event_types`) | Goals are still detected internally (the scoreboard, shot, spotting and merge logic still run) but are filtered out by `goal_output_events(...)` before naming, so they are not named, not clipped, not stored. The Highlights score is 0–0 when no goal events are stored. |
 | `goal_scorer_name` | `name_goal_scorer` | `_improve_goal_scorers` (caption OCR, celebration vote, commentary vote, fusion) is skipped; `apply_name_switches` then clears `jersey_number`, `player_name`, confidences and `identity_source` on the scorer and scorer actors. The per-goal live OCR inside `_resolve_identities` still runs. |
 | `assister_name` | `name_assister` | `apply_name_switches` removes actors with role `assister` from goals. `_attach_pass_assisters` and the commentary still compute it first. |
 | `detect_shots` | `output_events` | Shots are still detected (they drive goals, saves and score-change attribution) but are not returned/stored. |
@@ -753,7 +752,7 @@ The CLI's `"full"` profile asks for 1,000,000 fps, i.e. every source frame.
 | 35 | Descriptions | `event["description"] = describe_event(event)` | |
 | 36 | Highlights | `export_highlights(...)` if `highlight_clips` | see 4.9 |
 | 37 | Metrics | `PipelineMetrics` phases and counts | see 9.4 |
-| 38 | Final score | `final_score_by_team(events, scoreboard_reader, code_to_team)` | graphic score if both codes map, else counted goals |
+| 38 | Final score | `final_score_by_team(events)` | counted goal events in the uploaded footage |
 | 39 | Result | dict with `events`, `score_by_team_id`, `metrics`, `player_tracks`, `features`, `commentary` | returned when `return_pipeline_result` |
 
 ### 4.4 Inside the frame loop (`process_batch`)
@@ -860,10 +859,10 @@ Order of operations:
    replay names the scorer and the original does not, `_adopt_scorer` moves the
    name over (except across teams for a scoreboard goal).
    `details.replays_dropped` counts removed replays.
-6. **Final score** (`main.py`, `final_score_by_team`): if the reader is active,
-   has a state and both codes map to teams 1 and 2, the graphic's latest score
-   wins; otherwise goals are counted per `team_id`. `_persist_match` writes it
-   into `plays.score`.
+6. **Highlights score** (`main.py`, `final_score_by_team`): counts retained
+   goal events per `team_id`. Broadcast score changes can confirm a goal in
+   the footage. The opening score contributes no goal events.
+   `_persist_match` writes the footage score into `plays.score`.
 
 ### 4.7 Naming players
 
@@ -1156,8 +1155,12 @@ check on both); 422 validation. Writes a `users` row and a `user_logs` row
 Request (`LoginRequest`): `email` (`Email`), `password` (`Password`).
 Response: same `AuthResponse` shape with `"message": "Login successful."`.
 Errors: 401 `"Invalid email or password."`. Writes `user_logs`
-(`action="login"`). No token or session is issued; the app keeps the user id
-locally (`SessionService.saveLogin`).
+(`action="login"`). Registration and login return a bearer token. The
+server stores its digest and expiry in `app_sessions`. Flutter uses
+`GET /api/users/session` to restore login and `POST /api/users/logout` to revoke it.
+GET /api/favorites and PUT or DELETE /api/favorites/{card} use the session or,
+in guest mode, the device's X-Guest-Key. The app_bookmarks key uses owner and
+match:ID or batch:ID. GET /api/matches?guest=true lists unowned matches.
 
 #### `GET /api/users/{user_id}` -> 200
 
@@ -1269,8 +1272,7 @@ Query: `user_id` (int, optional). Ordered by `match_date` descending.
   "userId": 1, "status": "completed"}]
 ```
 
-No team names or scores in this list. The app always sends `user_id`; when
-nobody is logged in `ApiService.fetchRecentMatches` sends `user_id=1`.
+The list includes teams, scores and eventCount. The app requests user_id for accounts and guest=true for guest history.
 
 #### `GET /api/matches/{match_id}` -> 200
 
@@ -1448,8 +1450,9 @@ the bottom bar opens a live queue sheet showing current progress, the next
 video, and the waiting count. This switch defaults to off and comes from
 `GET /api/features` when the batch screen opens. The app refreshes the timeline
 after each completion, preserving event clip links and identifying their source video.
-The score uses the higher of the largest saved score and the total detected
-goals attributed to each team, since broadcast scores can already be cumulative.
+The batch score adds each included clip's goal events by team. The saved
+match API uses the primary occurrence of each goal to count older uploads
+whose stored score was cumulative.
 Overlapping source footage can still report the same play more than once.
 The existing `GET /api/matches` groups saved clip rows by their batch manifest
 and returns the first included video's match ID as the representative.
@@ -1463,7 +1466,9 @@ are collected during analysis.
 `POST /api/matches/{match_id}/written-summary` reads a saved match and returns
 `match_id`, `model`, and `summary`. The request body is empty. If no enabled
 events were recorded, the summary reports that and `model` is null. The Flutter
-card displays the recap until its results screen is closed.
+card loads a saved recap using GET on the same path. Both verbs support
+`?team=NAME` and the batch equivalent. The app_recaps table keeps the paragraph
+and a fingerprint of the event facts. Score changes and deletions clear it.
 
 The endpoint sends selected saved events, clip-relative offsets, teams,
 role-based player names, and the recorded score when two team scores are
@@ -1491,8 +1496,15 @@ Flutter's shared `AnalysisProgress` presents timed generic football activities
 separately from server detections. A moving accent continues independently of the
 determinate server percentage (capped below 100 until completion). Motion and
 activity updates pause on connection errors, failure or team confirmation;
-reduced-motion settings suppress animation. No frame counts or raw internal
-stages are rendered. Kit-photo confirmation and polling/navigation remain intact.
+reduced-motion settings suppress animation. During event detection the Flutter
+client shows valid frame counts from `processed_frames` and `total_frames`, or
+from the older analysis-stage text. The single-video screen offers a manual
+status retry. `refresh_player_samples` controls the photo carousel for each kit
+in both upload flows.
+
+`summary_team_filter` enables team chips in match results. `show_pass_count`
+groups visible passes and crosses into totals for the selected teams and keeps
+the remaining events in the timeline.
 
 `GET /api/matches` now includes `teams: [{teamId, teamName, score}]`, ordered by
 saved play ID. The query eager-loads plays and teams to avoid one query per match.
@@ -1506,6 +1518,18 @@ use the same normalized names as team search, referencing PNGs from the pinned
 [football-logos catalog](https://github.com/luukhopman/football-logos). Logos remain
 their respective clubs' marks. Unmapped teams (including national teams) and
 network failures show initials in a shield. No database migration is needed.
+
+### Changing saved results
+
+`backend/routers/match_changes.py` handles PATCH and DELETE on
+`/api/matches/{match_id}`. Flutter sends HTTP Basic credentials with the
+signed-in numeric user ID and account password. Use HTTPS for remote access.
+PATCH accepts `{"teams":[{"teamId":8,"score":2},{"teamId":4,"score":1}]}`
+for the two saved teams. Startup adds nullable `plays.manual_score`.
+Each corrected total is stored once per team and takes precedence over event
+counts in the list and summary. DELETE removes occurrence links and saved
+match rows in one transaction and returns 204. Both operations cover all
+included clips of a finished batch. Media and manifests remain on disk.
 
 ## 6. Database
 
@@ -1625,7 +1649,7 @@ Relationships: `plays`, `events` (both cascade `all, delete-orphan`).
 | `play_id` | INT | no | PK | |
 | `team_id` | INT | yes | FK `teams.team_id` | |
 | `match_id` | INT | no | FK `matches.match_id` | |
-| `score` | INT | yes (default 0) | | final score: graphic score when available, else counted goals |
+| `score` | INT | yes (default 0) | | goals counted from uploaded footage or the saved score for a match without an upload |
 
 #### `events` (`Event`) - one row per detected event
 
@@ -1896,6 +1920,12 @@ always sets it).
 
 ## 7. The Flutter app
 
+The `/performance` screen reads the signed-in user's match list and fetches
+up to four summaries concurrently. Each combined batch counts once. Team
+goals use saved scores, including manual corrections. Named player totals
+use saved goal, foul and assist roles, grouped by team and player ID with
+a name fallback. Tap a table row for the match summary.
+
 Location: `footyai/Footy_AI/footy_ai_app/`. Package name `footy_ai_app`,
 Android `applicationId` `com.footyai.footy_ai_app`, version `1.0.0+1`.
 No state-management package: screens are `StatefulWidget`s that call static
@@ -1937,19 +1967,19 @@ service methods and `setState`.
 | `/processing` | `AIProcessingScreen` | `{'jobId': String}` |
 | `/summary` | `AIMatchSummary` | `{'matchId': int or String}` |
 | `/upload` | `AIVideoUpload` | - |
-| `/highlights` | `MatchHighlightsList` | - |
+| `/highlights` | `HighlightsScreen` | optional matchId or batchId map |
+| `/favorites` | `AIPredictionsScreen(favoritesOnly: true)` | - |
+| `/player-photos` | `PlayerPhotos` | - |
+| `/performance` | `PerformanceScreen` | optional team name |
+| `/about` | `HighlightsScreen(practice: true)` | - |
 | `/predictions` | `AIPredictionsScreen` | - |
 | `/settings` | `SettingsScreen` | - |
 | `/expanded` (via `onGenerateRoute`) | `ExpandedHighlightView` | a `MatchHighlight` |
 
-`MainNavigationScreen` tabs: Home (`HomeScreen`), Predictions
-(`AIPredictionsScreen`), AI Analyst (`AIVideoUpload`), Settings
-(`SettingsScreen`).
-
-No widget in `lib/` navigates to `/highlights` (grep for `'/highlights'` and
-`MatchHighlightsList` finds only `main.dart`). The highlights page exists and
-is maintained, but how a user reaches it in the current build is unclear;
-verify on a device.
+Main tabs are Home, History, AI Analyst, Settings and optional Favorites.
+Home opens Highlights across saved matches. Individual cards open a single
+match or batch. ActiveAnalysis stores accepted IDs per account and server,
+and owns the cancellable HTTP upload client while Flutter is running.
 
 ### 7.3 Screens and the API calls they make
 
@@ -1963,7 +1993,7 @@ verify on a device.
 | `AIVideoUpload` (`ai_video_upload.dart`) | pick a video from the gallery (`ImagePicker.pickVideo`) and upload with a progress bar | `ProcessingService.submitVideoFile` -> `POST /api/processing/submit-file` | `/processing` with `jobId` |
 | `AIProcessingScreen` (`ai_processing_screen.dart`) | poll the job; team confirmation; progress | `getStatus` every 2 s; `listTeams` (prefetched as soon as polling starts); `confirmTeams`; `getResult` | `/summary` (replacing itself) with `matchId` from `result.db_response.matchId` |
 | `AIMatchSummary` (`ai_match_summary.dart`) | score and Match Events with clips | `ApiService.fetchMatchSummary` + `FeatureService.load` in parallel | back |
-| `MatchHighlightsList` (`match_highlights_list.dart`) | latest match's highlights with filter chips and clips | `fetchLatestMatchSummary`, `fetchHighlights` (each fetches the match list and the latest summary again), `FeatureService.load` | `/upload`, `/expanded` |
+| `HighlightsScreen` | filtered event clips and master playlists | FootballApi.getMatches, getMatch, getBatch | playback |
 | `ExpandedHighlightView` (`expanded_highlight_view.dart`) | one highlight, larger player | none (uses the passed `MatchHighlight`) | back |
 | `SettingsScreen` (`settings_screen.dart`) | server address | `AppConfig.validateAndNormalizeApiBaseUrl`, `saveApiBaseUrl`, `resetApiBaseUrl` | - |
 
@@ -2014,16 +2044,12 @@ verify on a device.
 - See section 13 for a field-precedence issue in `MatchEvent.fromJson`
   (event-level `jerseyNumber`/`playerName` win over the occurrence's).
 
-#### Highlights page in detail (`match_highlights_list.dart`, `api_service.dart`)
+#### Highlights and player photos
 
-- `ApiService._buildHighlightsFromSummary` makes one `MatchHighlight` per event
-  (first occurrence row), using the occurrence's `detectedPlayerName`
-  (or the `players[]` name via `playerId`), `#<jersey>` or
-  `"Scorer unavailable"`; type via `_highlightType` (`*_card` -> `Card`, else
-  title case); team via `_cleanTeamName` (drops `unknown_team`).
-- `_visibleHighlights` removes `pass` and `save` (`_noClipTypes`) and
-  categories switched off; `_filters` = "All" + "Goals" (always) + present
-  categories from `_filterLabels` (`goal, foul, card, shot, penalty, cross`).
+HighlightsScreen loads at most four summaries concurrently and groups captions
+by video URL. VideoPlaylist plays one clip at a time. The roster endpoint
+`GET /api/players/roster` supplies team and player IDs, names and shirt numbers.
+GET on an individual reference image returns its JPEG.
 
 #### Clip playback (`lib/widgets/clip_video_player.dart`)
 
@@ -2048,7 +2074,7 @@ verify on a device.
 | `ProcessingService.listTeams` | GET `/api/teams` | 30 s | throws (`Exception`) |
 | `ProcessingService.confirmTeams` | POST JSON | 30 s | `false`, `lastError` set |
 | `FeatureService.load` | GET `/api/features` | 10 s | `FeatureFlags.fallback` |
-| `ApiService.fetchRecentMatches` | GET `/api/matches?user_id=` (default 1) | 30 s | `[]` |
+| `ApiService.fetchRecentMatches` | GET `/api/matches?user_id=` (guest=true for guest uploads) | 30 s | `[]` |
 | `ApiService.fetchMatchSummary` | GET `/api/matches/{id}` | 30 s | `null` |
 
 `ProcessingService.lastError` is a static string shared by all calls; each
@@ -2120,15 +2146,9 @@ targets Java 17 (`sourceCompatibility`/`targetCompatibility`/`jvmTarget`
 
 ### 7.8 App behaviours to be aware of
 
-- No logout: `SessionService.clear()` exists but nothing calls it.
-- Sign-up does not save the session; after sign-up the user id is `null`, uploads
-  are sent without `user_id` (match stored with `user_id` NULL), and match lists
-  request `user_id=1` - so a new user's uploads do not appear in their lists.
-  Logging in afterwards fixes the session for later uploads.
-- When not logged in, all match lists show user 1's matches.
-- The team list is cached for the app run (7.3).
-- The highlights page always shows the **latest** match of the user, not a
-  chosen one.
+- Settings signs out and revokes the token. Sign-up starts a session.
+- The team picker caches suggestions per server. Manual names omit team IDs.
+- Guest history is shared among visitors, while device bookmarks are separate.
 
 ---
 
@@ -2517,7 +2537,7 @@ broadcast footage, more with commentary.
 
 | Risk | Detail |
 | --- | --- |
-| No authentication | Every processing, match, team, feature and player endpoint is open; CORS `*`. LAN only. |
+| Partial authentication | Legacy match reads, processing and player endpoints require a trusted LAN. |
 | Jobs are in memory | A restart loses job status and results (matches stay in SQL Server). A job running at restart is lost; its upload is swept after 24 h. |
 | One job at a time | `SerialJobQueue` has one worker; a long job blocks the next upload's team detection. |
 | Teams missing from the database | The picker offers only teams with a named squad; a match against an unseeded team (e.g. Egypt, any amateur side) cannot be confirmed from the app. |
@@ -2557,7 +2577,7 @@ broadcast footage, more with commentary.
 | Gradle: `Unsupported class file major version 69` | JDK 25 (Android Studio's JBR) used | `flutter doctor -v` shows the JDK; use JDK 17 (`flutter config --jdk-dir`), do not change it globally from one project |
 | Gradle: `invalid source release: 21` | a project targets Java 21 on the shared JDK 17 | keep `VERSION_17` in `android/app/build.gradle.kts` |
 | New user's uploads not in their match list | sign-up does not save the session (7.8) | log in once after signing up |
-| Highlights page shows another user's matches | not logged in -> `user_id=1` | log in |
+| Guest history shows other uploads | Guest results share one list | Enable authentication and sign in |
 | Upload rejected 415 / 413 | extension not mp4/mov/avi/mkv, or > 2 GiB | convert or trim the video |
 | `backend/uploads` keeps growing | uploads of abandoned jobs are kept 24 h | `FOOTY_UPLOAD_MAX_AGE_HOURS`; sweep runs at startup and after each job |
 | Disk filling under `backend/static/clips` | clips are never deleted (owner decision) | delete old `clips/<job_id>/` folders by hand if acceptable; the match then shows no clip |

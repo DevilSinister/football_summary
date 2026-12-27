@@ -24,7 +24,7 @@ class LoadFeaturesTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual({item["key"] for item in details}, set(DEFAULTS))
         flags = load_features(FEATURES_FILE, log=False)
-        self.assertEqual(visible_event_types(flags), ["goal", "foul", "penalty"])
+        self.assertEqual(visible_event_types(flags), ["goal", "foul", "penalty", "pass"])
         for key in ("batch_confirm_teams_once", "batch_queue_modal", "foul_track_attribution"):
             self.assertFalse(DEFAULTS[key])
             self.assertFalse(flags[key])

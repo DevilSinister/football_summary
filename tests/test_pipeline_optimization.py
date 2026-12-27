@@ -20,7 +20,7 @@ from main import (
 )
 from pipeline_config import PipelineConfig, scheduled_frames
 from trackers import Tracker
-from scoreboard import ScoreboardReader
+from scoreboard import ScoreboardReader, ScoreTracker, attribute_goals
 from scoreboard.parser import Token, parse_one_line
 from track_events import TrackEventDetector
 
@@ -141,13 +141,15 @@ class GoalOutputTests(unittest.TestCase):
         goal = {"event": "goal", "team_id": 1}
         self.assertEqual(goal_output_events([{"event": "shot"}, goal, {"event": "save"}]), [goal])
 
-    def test_scoreboard_latest_state_is_authoritative(self):
-        tracker = SimpleNamespace(state={"AAA": 2, "BBB": 1})
-        reader = SimpleNamespace(active=True, tracker=tracker)
-        events = [{"event": "goal", "team_id": 2}]
-        self.assertEqual(final_score_by_team(events, reader, {"AAA": 1, "BBB": 2}), {1: 2, 2: 1})
+    def test_a_broadcast_score_rise_from_four_to_five_counts_as_one_goal(self):
+        tracker = ScoreTracker(confirm_reads=2)
+        for frame, score in ((0, 4), (25, 4), (100, 5), (125, 5)):
+            tracker.observe(frame, SimpleNamespace(codes=("AAA", "BBB"), scores=(score, 0)))
+        goals, _ = attribute_goals(tracker.goals, tracker.codes, {"AAA": 1, "BBB": 2},
+                                   {1: "First team", 2: "Second team"}, [], 25)
+        self.assertEqual(final_score_by_team([*goals, {"event": "foul", "team_id": 1}]), {1: 1, 2: 0})
 
-    def test_detected_goals_are_the_ocr_fallback(self):
+    def test_detected_goals_count_for_their_teams(self):
         events = [
             {"event": "goal", "team_id": 1},
             {"event": "goal", "scorer": {"team_id": 2}},

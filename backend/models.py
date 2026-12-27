@@ -102,6 +102,7 @@ class Play(Base):
     team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.team_id"), nullable=True)
     match_id: Mapped[int] = mapped_column(ForeignKey("matches.match_id"), nullable=False)
     score: Mapped[int] = mapped_column(Integer, default=0)
+    manual_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     team: Mapped[Team | None] = relationship(back_populates="plays")
     match: Mapped[Match] = relationship(back_populates="plays")
@@ -149,6 +150,27 @@ class Occurrence(Base):
     event: Mapped[Event] = relationship(back_populates="occurrences")
     play: Mapped[Play | None] = relationship(back_populates="occurrences")
     player: Mapped[Player | None] = relationship(back_populates="occurrences")
+
+
+class LoginSession(Base):
+    __tablename__ = "app_sessions"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.user_id"))
+    expires: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Bookmark(Base):
+    __tablename__ = "app_bookmarks"
+    owner: Mapped[str] = mapped_column(String(72), primary_key=True)
+    card: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class SavedRecap(Base):
+    __tablename__ = "app_recaps"
+    card: Mapped[str] = mapped_column(String(64), primary_key=True)
+    team: Mapped[str] = mapped_column(Unicode(160), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    paragraph: Mapped[str] = mapped_column(Unicode())
 
 
 class UserLog(Base):

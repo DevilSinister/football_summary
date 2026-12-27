@@ -552,6 +552,7 @@ def _process_job(job_id: str) -> None:
             _set_job(
                 job_id,
                 stage=f"Analysing frame {frame_index} of {total_frames or '?'}",
+                processed_frames=frame_index, total_frames=total_frames,
                 progress_percent=int(
                     PROGRESS_ANALYSIS_START
                     + fraction * (PROGRESS_ANALYSIS_END - PROGRESS_ANALYSIS_START)
@@ -898,6 +899,8 @@ def job_status(job_id: str):
             "status",
             "stage",
             "progress_percent",
+            "processed_frames",
+            "total_frames",
             "team_candidates",
             "detections",
             "error",
@@ -916,13 +919,15 @@ def job_result(job_id: str):
 
 
 @router.get("/api/matches")
-def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
+def get_matches(user_id: int | None = None, db: Session = Depends(get_db), guest: bool = False):
     from . import batches
 
     statement = select(Match).options(
         selectinload(Match.plays).selectinload(Play.team)
     ).order_by(Match.match_date.desc())
-    if user_id is not None:
+    if guest:
+        statement = statement.where(Match.user_id.is_(None))
+    elif user_id is not None:
         statement = statement.where(Match.user_id == user_id)
     groups = {}
     manifests = {}
@@ -931,50 +936,55 @@ def get_matches(user_id: int | None = None, db: Session = Depends(get_db)):
         key, index = (link[0]["batch_id"], link[1]) if link else (match.match_id, 0)
         groups.setdefault(key, []).append((index, match))
 
-    # Count each goal once using its primary occurrence. Compare with the
-    # largest saved score, which can already include earlier broadcast goals.
-    grouped_ids = [
-        part.match_id for group in groups.values() if len(group) > 1 for _, part in group
-    ]
-    goals = {}
-    if grouped_ids:
-        primary_occurrence = (
-            select(func.min(Occurrence.occurrence_id))
-            .where(Occurrence.event_id == Event.event_id)
-            .correlate(Event)
-            .scalar_subquery()
-        )
-        rows = db.execute(
-            select(Event.match_id, Play.team_id, func.count())
-            .join(Occurrence, Occurrence.occurrence_id == primary_occurrence)
-            .join(Play, Play.play_id == Occurrence.play_id)
-            .where(Event.match_id.in_(grouped_ids), Event.event_type == "goal")
-            .group_by(Event.match_id, Play.team_id)
-        )
-        goals = {(match_id, team_id): count for match_id, team_id, count in rows}
+    # Count each uploaded goal once using its primary occurrence. Older
+    # uploaded matches may still have cumulative broadcast scores saved.
+    primary_occurrence = (
+        select(func.min(Occurrence.occurrence_id))
+        .where(Occurrence.event_id == Event.event_id)
+        .correlate(Event)
+        .scalar_subquery()
+    )
+    goal_query = (
+        select(Event.match_id, Play.team_id, func.count())
+        .join(Match, Match.match_id == Event.match_id)
+        .join(Occurrence, Occurrence.occurrence_id == primary_occurrence)
+        .join(Play, Play.play_id == Occurrence.play_id)
+        .where(Match.job_id.is_not(None), Event.event_type == "goal")
+        .group_by(Event.match_id, Play.team_id)
+    )
+    if user_id is not None:
+        goal_query = goal_query.where(Match.user_id == user_id)
+    goals = {(match_id, team_id): count for match_id, team_id, count in db.execute(goal_query)}
 
+    counts = dict(db.execute(select(Event.match_id, func.count()).join(Match)
+                             .group_by(Event.match_id)).all())
     results = []
     for key, group in groups.items():
         group.sort(key=lambda pair: pair[0])
         match = group[0][1]
-        scores, totals, teams = {}, {}, {}
+        scores, teams = {}, {}
+        corrections = {}
         for _, part in group:
             for play in sorted(part.plays, key=lambda play: play.play_id):
                 if play.team is None:
                     continue
                 team_id = play.team_id
                 teams[team_id] = play.team.team_name
-                scores[team_id] = max(scores.get(team_id, 0), play.score or 0)
-                totals[team_id] = totals.get(team_id, 0) + goals.get((part.match_id, team_id), 0)
+                if play.manual_score is not None:
+                    corrections[team_id] = play.manual_score
+                score = goals.get((part.match_id, team_id), 0) if part.job_id else (play.score or 0)
+                scores[team_id] = scores.get(team_id, 0) + score
+        scores.update(corrections)
         results.append({
             "matchId": match.match_id,
             "matchDate": match.match_date,
             "location": match.location,
             "userId": match.user_id,
             "status": match.status,
+            "eventCount": sum(counts.get(part.match_id, 0) for _, part in group),
             **({"batchId": key} if isinstance(key, str) else {}),
             "teams": [
-                {"teamId": team_id, "teamName": name, "score": max(scores[team_id], totals[team_id])}
+                {"teamId": team_id, "teamName": name, "score": scores[team_id]}
                 for team_id, name in teams.items()
             ],
         })
@@ -986,15 +996,19 @@ def _detected(occurrence_by_event: dict, event: Event, field: str):
     return getattr(occurrence, field, None) if occurrence is not None else None
 
 
-@router.post("/api/matches/{match_id}/written-summary")
-def write_match_summary(match_id: int):
-    features = load_features()
-    if not features["written_summary"]:
-        raise HTTPException(409, "Written summaries are disabled on the server.")
+@router.get("/api/matches/{match_id}/written-summary")
+def saved_match_recap(match_id: int, team: str = ""):
+    from ..recaps import paragraph
     with SessionLocal() as db:
-        saved_match = get_match_summary(match_id, db)
-    model, summary = written_summary.generate(saved_match, features)
-    return {"match_id": match_id, "model": model, "summary": summary}
+        return paragraph(db, get_match_summary(match_id, db), load_features(), team, False)
+
+
+@router.post("/api/matches/{match_id}/written-summary")
+def write_match_summary(match_id: int, team: str = ""):
+    from ..recaps import paragraph
+    with SessionLocal() as db:
+        result = paragraph(db, get_match_summary(match_id, db), load_features(), team, True)
+    return {"match_id": match_id, **result}
 
 
 @router.get("/api/matches/{match_id}")
@@ -1041,6 +1055,13 @@ def get_saved_match_summary(match_id: int, db: Session):
     occurrence_by_event = {}
     for row in occurrences:
         occurrence_by_event.setdefault(row.event_id, row)
+    goals_by_play: dict[int, int] = {}
+    if match.job_id:
+        for event in events:
+            occurrence = occurrence_by_event.get(event.event_id)
+            if event.event_type == "goal" and occurrence and occurrence.play_id is not None:
+                play_id = occurrence.play_id
+                goals_by_play[play_id] = goals_by_play.get(play_id, 0) + 1
     reel = _reel(match.job_id)
     return {
         "match": {
@@ -1063,7 +1084,10 @@ def get_saved_match_summary(match_id: int, db: Session):
                 "playId": play.play_id,
                 "teamId": play.team_id,
                 "matchId": play.match_id,
-                "score": play.score,
+                "score": play.manual_score if play.manual_score is not None else (
+                    goals_by_play.get(play.play_id, 0) if match.job_id else play.score
+                ),
+                **({"manualScore": play.manual_score} if play.manual_score is not None else {}),
             }
             for play in plays
         ],

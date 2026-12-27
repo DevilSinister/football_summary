@@ -31,6 +31,7 @@ class UserResponse(BaseModel):
 
 
 class AuthResponse(BaseModel):
+    token: str | None = None
     success: bool
     message: str
     user: UserResponse | None = None

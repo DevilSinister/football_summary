@@ -30,7 +30,7 @@ MAX_CHUNKS = 20
 FORMATS = {".mp4", ".mov", ".avi", ".mkv"}
 LOCK = RLock()
 log = logging.getLogger(__name__)
-JOB_FIELDS = ("status", "stage", "progress_percent", "team_candidates", "error", "detections")
+JOB_FIELDS = ("status", "stage", "progress_percent", "processed_frames", "total_frames", "team_candidates", "error", "detections")
 
 
 def _folder(batch_id: str) -> Path:
@@ -376,7 +376,6 @@ def merged_summary(state: dict, db) -> dict:
         raise HTTPException(409, "The first video is still being analyzed.")
     teams, plays, players = {}, {}, {}
     events, occurrences = [], []
-    best_scores, goal_counts = {}, {}
     match = None
     team_order = []
     first_index = min(chunk["index"] for chunk in chunks)
@@ -393,26 +392,20 @@ def merged_summary(state: dict, db) -> dict:
         plays_by_id = {play["playId"]: play for play in summary["play"]}
         for play in summary["play"]:
             team_id = play["teamId"]
-            plays.setdefault(team_id, play)
-            best_scores[team_id] = max(best_scores.get(team_id, 0), play["score"] or 0)
-        primary_actor = {}
+            combined_play = plays.setdefault(team_id, {**play, "score": 0})
+            if "manualScore" in play:
+                combined_play["manualScore"] = play["manualScore"]
+            combined_play["score"] += play["score"] or 0
         for row in summary["occurBy"]:
-            primary_actor.setdefault(row["eventId"], row)
             play = plays_by_id.get(row["playId"])
             occurrences.append({
                 **row, "playId": plays[play["teamId"]]["playId"] if play else None,
             })
         for event in sorted(summary["events"], key=lambda row: row["timeSec"] or 0):
-            events.append({**event, "videoIndex": chunk["index"] + 1})
-            actor = primary_actor.get(event["eventId"], {})
-            play = plays_by_id.get(actor.get("playId"))
-            if event["eventType"] == "goal" and play:
-                team_id = play["teamId"]
-                goal_counts[team_id] = goal_counts.get(team_id, 0) + 1
-
-    for team_id, play in plays.items():
-        # Saved scores can already be cumulative broadcast scores.
-        play["score"] = max(best_scores[team_id], goal_counts.get(team_id, 0))
+            events.append({**event, "videoIndex": chunk["index"] + 1, "sourceMatchId": chunk["match_id"]})
+    for play in plays.values():
+        if "manualScore" in play:
+            play["score"] = play["manualScore"]
     return {
         "match": match,
         "batchId": state["batch_id"],
@@ -433,13 +426,18 @@ def batch_summary(batch_id: str):
         return merged_summary(state, db)
 
 
+@router.get("/{batch_id}/written-summary")
+def saved_batch_recap(batch_id: str, team: str = ""):
+    from ..recaps import paragraph
+    with SessionLocal() as db:
+        return paragraph(db, batch_summary(batch_id), load_features(), team, False)
+
+
 @router.post("/{batch_id}/written-summary")
-def write_batch_summary(batch_id: str):
-    features = load_features()
-    if not features["written_summary"]:
-        raise HTTPException(409, "Written summaries are disabled on the server.")
-    model, recap = written_summary.generate(batch_summary(batch_id), features)
-    return {"model": model, "summary": recap}
+def write_batch_summary(batch_id: str, team: str = ""):
+    from ..recaps import paragraph
+    with SessionLocal() as db:
+        return paragraph(db, batch_summary(batch_id), load_features(), team, True)
 
 
 @router.post("/{batch_id}/chunks/{chunk_id}/teams", status_code=202)

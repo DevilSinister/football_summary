@@ -50,6 +50,9 @@ detector = _EnrolmentDetector()
 
 
 def _player(db: Session, player_id: int) -> Player:
+    from feature_flags import load_features
+    if not load_features()["player_reference_images"]:
+        raise HTTPException(403, "Player photos are disabled.")
     player = db.get(Player, player_id)
     if player is None:
         raise HTTPException(status_code=404, detail="Player not found.")

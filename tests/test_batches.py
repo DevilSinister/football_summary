@@ -234,7 +234,7 @@ class BatchTests(TestCase):
                 "match": {"matchId": match_id},
                 "teams": [{"teamId": i, "teamName": str(i)} for i in (1, 2)],
                 "play": [
-                    {"playId": match_id * 10 + 1, "teamId": 1, "score": match_id},
+                    {"playId": match_id * 10 + 1, "teamId": 1, "score": 1},
                     {"playId": match_id * 10 + 2, "teamId": 2, "score": 0},
                 ],
                 "events": [{
@@ -268,30 +268,67 @@ class BatchTests(TestCase):
             "scorer": {"team_name": "Real Madrid", "jersey_number": 7},
         }
 
-        def save(job_id, source):
+        goal["actors"] = [
+            {**goal["scorer"], "role": "scorer"},
+            {"role": "assister", "team_name": "Real Madrid", "jersey_number": 10},
+        ]
+        foul = {"event": "foul", "frame": 80, "team_name": "Real Madrid"}
+
+        def save(job_id, source, event):
             job = test_persist_match.PersistMatchTests._job()
             job.update(job_id=job_id, video_path=str(source))
-            return processing._persist_match(job, [goal], fps=25, final_score={1: 1, 2: 0})
+            return processing._persist_match(job, [event], fps=25, final_score={1: 5, 2: 0})
 
         ids = []
-        for index in range(2):
+        for index, event in enumerate((goal, foul)):
             chunk = self.current(batch_id, index)
-            ids.append(save(chunk["job_id"], batches._folder(batch_id) / chunk["source"]))
+            ids.append(save(chunk["job_id"], batches._folder(batch_id) / chunk["source"], event))
             self.complete(chunk, ids[-1])
-        single = save("standalone", "standalone.mp4")
+        single = save("standalone", "standalone.mp4", goal)
 
         with database.SessionLocal() as db:
             results = processing.get_matches(db=db)
             by_id = {row["matchId"]: row for row in results}
             self.assertEqual(set(by_id), {ids[0], single})
             self.assertEqual(by_id[ids[0]]["batchId"], batch_id)
-            self.assertEqual(by_id[ids[0]]["teams"][0]["score"], 2)
+            self.assertEqual(by_id[ids[0]]["teams"][0]["score"], 1)
+            self.assertEqual(by_id[single]["teams"][0]["score"], 1)
+            self.assertEqual(processing.get_match_summary(single, db)["play"][0]["score"], 1)
             self.assertNotIn("batchId", by_id[single])
             for match_id in ids:
                 summary = processing.get_match_summary(match_id, db)
                 self.assertEqual(summary["match"]["matchId"], ids[0])
                 self.assertEqual([event["videoIndex"] for event in summary["events"]], [1, 2])
-                self.assertEqual(summary["play"][0]["score"], 2)
+                self.assertEqual([event["eventType"] for event in summary["events"]], ["goal", "foul"])
+                self.assertEqual(summary["play"][0]["score"], 1)
+
+            from backend.routers import match_changes
+            from backend.models import Match, User
+            import bcrypt
+
+            user = User(username="owner", email="owner@example.com",
+                        password_hash=bcrypt.hashpw(b"demo", bcrypt.gensalt(4)).decode())
+            db.add(user)
+            db.flush()
+            for part_id in ids:
+                db.get(Match, part_id).user_id = user.user_id
+            db.commit()
+            state = batches._load(batch_id)
+            state["status"] = "completed"
+            batches._save(state)
+            payload = match_changes.ScoreUpdate(teams=[
+                {"teamId": team["teamId"], "score": score}
+                for team, score in zip(by_id[ids[0]]["teams"], [0, 4])
+            ])
+            from fastapi import HTTPException
+            with self.assertRaises(HTTPException):
+                match_changes.delete_match(ids[0], user.user_id + 1, db)
+            match_changes.edit_score(ids[1], payload, user.user_id, db)
+            changed = processing.get_matches(user.user_id, db)[0]
+            self.assertEqual([team["score"] for team in changed["teams"]], [0, 4])
+            self.assertEqual([play["score"] for play in batches.merged_summary(state, db)["play"]], [0, 4])
+            match_changes.delete_match(ids[0], user.user_id, db)
+            self.assertEqual([row["matchId"] for row in processing.get_matches(db=db)], [single])
 
     def test_first_successful_video_checkpoints_reference_for_later_jobs(self):
         batch_id, (first, _) = self.upload("first.mp4", "second.mp4")

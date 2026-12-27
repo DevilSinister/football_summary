@@ -11,6 +11,7 @@ from .database import Base, SessionLocal, engine
 from .schema import ensure_schema
 from .models import User
 from .routers import batches, features, players, processing, teams, users
+from .routers import match_changes, library
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -35,6 +36,8 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(users.router)
 app.include_router(processing.router)
+app.include_router(match_changes.router)
+app.include_router(library.router)
 app.include_router(players.router)
 app.include_router(teams.router)
 app.include_router(features.router)

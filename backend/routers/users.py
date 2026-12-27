@@ -1,3 +1,8 @@
+from datetime import timedelta
+from hashlib import sha256
+from secrets import token_urlsafe
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from ..models import LoginSession, utc_now
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
@@ -38,9 +43,34 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
             ip_address=request.client.host if request.client else None,
         )
     )
-    db.commit()
-    db.refresh(user)
-    return AuthResponse(success=True, message="Account created successfully.", user=_user_response(user))
+    return _start_session(db, user, "Account created successfully.")
+
+
+bearer = HTTPBearer(auto_error=False)
+
+
+def current_session(auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+                    db: Session = Depends(get_db)):
+    if auth is None:
+        return None
+    session = db.get(LoginSession, sha256(auth.credentials.encode()).hexdigest())
+    if session is None or session.expires <= utc_now():
+        raise HTTPException(401, "Session expired. Sign in again.")
+    return session
+
+
+@router.post("/logout", status_code=204)
+def logout(session=Depends(current_session), db: Session = Depends(get_db)):
+    if session:
+        db.delete(session)
+        db.commit()
+
+
+@router.get("/session")
+def session_user(session=Depends(current_session)):
+    if not session:
+        raise HTTPException(401, "Sign in again.")
+    return {"userId": session.user_id}
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -56,8 +86,15 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
             ip_address=request.client.host if request.client else None,
         )
     )
+    return _start_session(db, user, "Login successful.")
+
+
+def _start_session(db: Session, user: User, message: str):
+    token = token_urlsafe(32)
+    db.add(LoginSession(digest=sha256(token.encode()).hexdigest(), user_id=user.user_id,
+                        expires=utc_now() + timedelta(days=30)))
     db.commit()
-    return AuthResponse(success=True, message="Login successful.", user=_user_response(user))
+    return AuthResponse(success=True, message=message, token=token, user=_user_response(user))
 
 
 @router.get("/{user_id}", response_model=UserResponse)
